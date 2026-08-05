@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subagent failure taxonomy · loopgraph</title>
+<meta name="description" content="The five ways parallel agents fail, and which mechanism answers each one.">
+<meta property="og:title" content="Subagent failure taxonomy · loopgraph">
+<meta property="og:description" content="The five ways parallel agents fail, and which mechanism answers each one.">
+<meta property="og:type" content="website">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+<script>
+(function () {
+  var k = 'loopgraph-theme', r = document.documentElement;
+  try { var s = localStorage.getItem(k); if (s) r.setAttribute('data-theme', s); } catch (e) {}
+  window.addEventListener('DOMContentLoaded', function () {
+    var b = document.getElementById('theme-toggle');
+    if (!b) return;
+    b.addEventListener('click', function () {
+      var dark = r.getAttribute('data-theme') === 'dark' ||
+        (!r.getAttribute('data-theme') &&
+         window.matchMedia('(prefers-color-scheme: dark)').matches);
+      var next = dark ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem(k, next); } catch (e) {}
+    });
+  });
+})();
+</script>
+</head>
+<body>
+<header class="masthead"><div class="inner">
+  <a class="name" href="../index.html">loopgraph</a>
+  <span class="tag">Deterministic goal-state substrate for agent loops</span>
+  <span class="spacer"></span>
+  <button class="util" id="theme-toggle" type="button"
+          aria-label="Switch between light and dark">theme</button>
+  <a class="util" href="https://github.com/taylorsmithgg/loopgraph">github</a>
+</div></header>
+<div class="wrap has-toc">
+<nav class="side" aria-label="Sections">
+<ul>
+<li><a href="../index.html">Overview</a></li>
+</ul>
+<div class="eyebrow">Guide</div>
+<ul>
+<li><a href="../cli.html">CLI &amp; exit codes</a></li>
+<li><a href="../gates.html">Gates</a></li>
+<li><a href="../memory.html">Memory</a></li>
+<li><a href="../audit.html">Audit &amp; routing</a></li>
+</ul>
+<div class="eyebrow">Background</div>
+<ul>
+<li><a href="../design.html">Design</a></li>
+<li><a href="../coordination.html">Coordination design</a></li>
+<li><a href="../implementation-plan.html">Implementation plan</a></li>
+<li><a href="../followups.html">Open questions</a></li>
+</ul>
+<div class="eyebrow">Evidence</div>
+<ul>
+<li><a href="../evidence/index.html">What was measured</a></li>
+<li><a href="../evidence/corpus-baseline.html">Corpus baseline</a></li>
+<li><a href="../evidence/mechanism-benchmarks.html">Mechanism benchmarks</a></li>
+<li><a href="../evidence/gate-ab.html">Gate A/B bench</a></li>
+<li><a href="../evidence/subagent-failure-taxonomy.html" class="current">Subagent failure taxonomy</a></li>
+<li><a href="../evidence/prior-art-review.html">Prior art review</a></li>
+</ul>
+</nav>
+<main>
+<h1 id="subagent-failure-taxonomy">Subagent failure taxonomy<a class="headerlink" href="#subagent-failure-taxonomy" title="Permanent link">#</a></h1>
+<p>One long session, classified by hand. It dispatched 35 agents that left a
+completion record. The counts are from that session. The examples are invented.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>lifetime</th>
+<th>agents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>&gt; 24 h</td>
+<td>5</td>
+</tr>
+<tr>
+<td>1–4 h</td>
+<td>20</td>
+</tr>
+<tr>
+<td>&lt; 1 h</td>
+<td>10</td>
+</tr>
+</tbody>
+</table></div>
+<p>An agent that ran for days was mostly outstanding across a suspension, not
+computing. The effect is the same: its premises are days old on return.</p>
+<h2 id="a-expired-conclusions-from-long-outstanding-agents">A. Expired conclusions from long-outstanding agents<a class="headerlink" href="#a-expired-conclusions-from-long-outstanding-agents" title="Permanent link">#</a></h2>
+<p>Four instances, all among the five agents that ran for more than a day.</p>
+<p>An agent plans the removal of a module. While it runs, someone else removes the
+module. The plan is correct for the day the agent started and useless on the
+day it returns.</p>
+<p><strong>Mechanism:</strong> the agent's picture of the repository is correct at dispatch and
+decays while <code>main</code> moves. The failure happens at return time.</p>
+<p><strong>What contained it:</strong> two of the four agents noticed and declined to ship.
+The other two did not, and nothing in the system stopped them.</p>
+<h2 id="b-duplicate-artifacts-shipped">B. Duplicate artifacts shipped<a class="headerlink" href="#b-duplicate-artifacts-shipped" title="Permanent link">#</a></h2>
+<p>One instance.</p>
+<p>Two agents had looked at the same request and refused it, because the rule
+already existed under another vendor's prefix. A third agent could not see the
+refusals and shipped the rule again: <code>azure_late_login</code> beside
+<code>entra_late_login</code>.</p>
+<p><strong>Caught by:</strong> review on return. No automated guard existed.</p>
+<h2 id="c-namespace-collisions-between-parallel-agents">C. Namespace collisions between parallel agents<a class="headerlink" href="#c-namespace-collisions-between-parallel-agents" title="Permanent link">#</a></h2>
+<p>Two instances.</p>
+<p>Two agents each add a migration and each pick the next free number. The file
+names differ, so git reports no conflict, and the order in which the
+migrations run is now undefined.</p>
+<p><strong>Mechanism:</strong> nothing reserves an identifier.</p>
+<h2 id="d-kills-that-lose-in-flight-work">D. Kills that lose in-flight work<a class="headerlink" href="#d-kills-that-lose-in-flight-work" title="Permanent link">#</a></h2>
+<p>Four instances: a usage limit that stopped every agent at once, a spawn limit,
+background tasks with no completion record, and an agent that died in the
+middle of a merge.</p>
+<p><strong>Mechanism:</strong> nothing records what an agent finished before it died, so the
+replacement starts from zero.</p>
+<h2 id="e-rediscovered-facts">E. Rediscovered facts<a class="headerlink" href="#e-rediscovered-facts" title="Permanent link">#</a></h2>
+<p>At least three instances. The clearest: <code>glab mr merge</code> printed success while
+the merge request stayed open.</p>
+<p><strong>Mechanism:</strong> a fact learned the hard way stays in the context of one session
+and does not reach the agents it dispatches.</p>
+<h2 id="redundancy-that-worked">Redundancy that worked<a class="headerlink" href="#redundancy-that-worked" title="Permanent link">#</a></h2>
+<p>Three agents hit the same existing bug. Two declined to claim it and one fixed
+it. Another agent reached the shipped design from scratch, which is a real
+check on that design. A mechanism that removes all overlap also removes this.</p>
+<h2 id="what-each-category-needs">What each category needs<a class="headerlink" href="#what-each-category-needs" title="Permanent link">#</a></h2>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>category</th>
+<th>instances</th>
+<th>mechanism</th>
+<th>caught by, before loopgraph</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. Expired conclusions</td>
+<td>4</td>
+<td>premises decay while an agent is outstanding</td>
+<td>agent honesty, 2 of 4</td>
+</tr>
+<tr>
+<td>B. Duplicate artifacts</td>
+<td>1</td>
+<td>a sibling's conclusion is unreachable</td>
+<td>review</td>
+</tr>
+<tr>
+<td>C. Namespace collisions</td>
+<td>2</td>
+<td>no identifier reservation</td>
+<td>luck, then a manual renumber</td>
+</tr>
+<tr>
+<td>D. Kills losing in-flight work</td>
+<td>4</td>
+<td>no completion record before death</td>
+<td>nothing</td>
+</tr>
+<tr>
+<td>E. Rediscovered facts</td>
+<td>3+</td>
+<td>session context does not reach agents</td>
+<td>repetition</td>
+</tr>
+</tbody>
+</table></div>
+<p>The dominant failure is A, and its root cause is agent lifetime. A bound on
+lifetime addresses A directly and shrinks the window for C and D.</p>
+<p>The criteria model alone addresses none of these. It gates the end of a session
+on goal completion, and every failure here is an agent that returns too late or
+collides. <a href="../coordination.html">Coordination</a> is the answer to that.</p>
+<footer class="site">
+  MIT &middot; <a href="https://github.com/taylorsmithgg/loopgraph">source</a> &middot;
+  <a href="https://github.com/taylorsmithgg/loopgraph/blob/main/docs-src/evidence/subagent-failure-taxonomy.md">edit this page</a>
+</footer>
+</main>
+<aside class="toc" aria-label="On this page"><div class="eyebrow">On this page</div>
+<ul>
+<li><a href="#a-expired-conclusions-from-long-outstanding-agents">A. Expired conclusions from long-outstanding agents</a></li>
+<li><a href="#b-duplicate-artifacts-shipped">B. Duplicate artifacts shipped</a></li>
+<li><a href="#c-namespace-collisions-between-parallel-agents">C. Namespace collisions between parallel agents</a></li>
+<li><a href="#d-kills-that-lose-in-flight-work">D. Kills that lose in-flight work</a></li>
+<li><a href="#e-rediscovered-facts">E. Rediscovered facts</a></li>
+<li><a href="#redundancy-that-worked">Redundancy that worked</a></li>
+<li><a href="#what-each-category-needs">What each category needs</a></li>
+</ul>
+</aside>
+</div>
+</body>
+</html>

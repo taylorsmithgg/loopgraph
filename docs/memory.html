@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory · loopgraph</title>
+<meta name="description" content="Retain, recall, supersede on the same graph -- deterministic BM25 retrieval, and a default-deny recall scope you configure with your own terms.">
+<meta property="og:title" content="Memory · loopgraph">
+<meta property="og:description" content="Retain, recall, supersede on the same graph -- deterministic BM25 retrieval, and a default-deny recall scope you configure with your own terms.">
+<meta property="og:type" content="website">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+<script>
+(function () {
+  var k = 'loopgraph-theme', r = document.documentElement;
+  try { var s = localStorage.getItem(k); if (s) r.setAttribute('data-theme', s); } catch (e) {}
+  window.addEventListener('DOMContentLoaded', function () {
+    var b = document.getElementById('theme-toggle');
+    if (!b) return;
+    b.addEventListener('click', function () {
+      var dark = r.getAttribute('data-theme') === 'dark' ||
+        (!r.getAttribute('data-theme') &&
+         window.matchMedia('(prefers-color-scheme: dark)').matches);
+      var next = dark ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem(k, next); } catch (e) {}
+    });
+  });
+})();
+</script>
+</head>
+<body>
+<header class="masthead"><div class="inner">
+  <a class="name" href="index.html">loopgraph</a>
+  <span class="tag">Deterministic goal-state substrate for agent loops</span>
+  <span class="spacer"></span>
+  <button class="util" id="theme-toggle" type="button"
+          aria-label="Switch between light and dark">theme</button>
+  <a class="util" href="https://github.com/taylorsmithgg/loopgraph">github</a>
+</div></header>
+<div class="wrap has-toc">
+<nav class="side" aria-label="Sections">
+<ul>
+<li><a href="index.html">Overview</a></li>
+</ul>
+<div class="eyebrow">Guide</div>
+<ul>
+<li><a href="cli.html">CLI &amp; exit codes</a></li>
+<li><a href="gates.html">Gates</a></li>
+<li><a href="memory.html" class="current">Memory</a></li>
+<li><a href="audit.html">Audit &amp; routing</a></li>
+</ul>
+<div class="eyebrow">Background</div>
+<ul>
+<li><a href="design.html">Design</a></li>
+<li><a href="coordination.html">Coordination design</a></li>
+<li><a href="implementation-plan.html">Implementation plan</a></li>
+<li><a href="followups.html">Open questions</a></li>
+</ul>
+<div class="eyebrow">Evidence</div>
+<ul>
+<li><a href="evidence/index.html">What was measured</a></li>
+<li><a href="evidence/corpus-baseline.html">Corpus baseline</a></li>
+<li><a href="evidence/mechanism-benchmarks.html">Mechanism benchmarks</a></li>
+<li><a href="evidence/gate-ab.html">Gate A/B bench</a></li>
+<li><a href="evidence/subagent-failure-taxonomy.html">Subagent failure taxonomy</a></li>
+<li><a href="evidence/prior-art-review.html">Prior art review</a></li>
+</ul>
+</nav>
+<main>
+<h1 id="memory">Memory<a class="headerlink" href="#memory" title="Permanent link">#</a></h1>
+<p><code>loopgraph mem</code> (or the <code>mem</code> shim) is memory on the same graph: <code>retain</code>,
+<code>recall</code>, <code>supersede</code>, <code>history</code>, <code>forget</code>, <code>import</code>.</p>
+<p>It exists because of what the alternatives ask for. Hindsight, Supermemory,
+Graphiti, Mem0 and LangMem each want their own store, sitting beside a graph
+that already has typed nodes, typed edges and an append-only delta log with a
+logical clock. The store was never the missing piece. Retrieval was.</p>
+<h2 id="the-two-places-a-memory-lives">The two places a memory lives<a class="headerlink" href="#the-two-places-a-memory-lives" title="Permanent link">#</a></h2>
+<p>Each memory is a markdown file you can read and edit, and an entry in a
+search index built from those files. The files are the real thing. The index
+only makes them findable, and <code>mem reindex</code> rebuilds it from the files at any
+time.</p>
+<p>Both halves matter when you delete a memory. <code>mem forget</code> clears the file and
+the search entry together, and it tells you when it only found one:</p>
+<div class="codehilite"><pre><span></span><code><span class="gp">$ </span>mem<span class="w"> </span>forget<span class="w"> </span>the-edge-collector-is-32-bit
+<span class="go">Forgot the-edge-collector-is-32-bit. Its search entry had already been</span>
+<span class="go">deleted, so only the other half needed clearing up.</span>
+</code></pre></div>
+
+<p>Nothing is wrong there. One half had already gone and the command tidied up
+the rest. You only get an error when neither half exists:</p>
+<div class="codehilite"><pre><span></span><code><span class="gp">$ </span>mem<span class="w"> </span>forget<span class="w"> </span>somehing-mistyped
+<span class="go">There is no memory called somehing-mistyped. Search for the right name with:</span>
+<span class="go">mem recall &quot;&lt;a few words&gt;&quot;</span>
+</code></pre></div>
+
+<h2 id="security-notes-collected-for-one-review">Security notes, collected for one review<a class="headerlink" href="#security-notes-collected-for-one-review" title="Permanent link">#</a></h2>
+<p>When you save a memory that contains something private -- a password, an
+internal address, a client name from your own term list -- loopgraph keeps
+that memory and quietly writes itself a note about it. It does not interrupt
+you. An earlier version announced every one, printed 98 times in a single
+session, and a running commentary about security teaches you to skim the one
+category you should never skim.</p>
+<p>Read the notes when it suits you:</p>
+<div class="codehilite"><pre><span></span><code><span class="gp">$ </span>loopgraph<span class="w"> </span>security
+<span class="go">12 security notes are waiting for you. The oldest is 5 days old.</span>
+
+<span class="go">    12  credential material or its location</span>
+<span class="go">        the-staging-login-keeps-its-token-in-a-file</span>
+<span class="go">        the-demo-app-reads-its-password-from-the-env</span>
+<span class="go">        and 10 more</span>
+
+<span class="go">Run `loopgraph security --clear` once you have handled them.</span>
+</code></pre></div>
+
+<p>Two housekeeping commands go with it. <code>--clear</code> marks everything currently
+listed as reviewed. <code>--prune</code> drops notes about memories you have since
+forgotten, and it leaves everything else alone -- notes you filed by hand
+about an account or a host are never touched by it.</p>
+<h2 id="how-it-behaves">How it behaves<a class="headerlink" href="#how-it-behaves" title="Permanent link">#</a></h2>
+<p><strong>Global, not per-repo.</strong> One file, <code>~/.loopgraph/memory.db</code>. A trap learned in
+one repo is worth the most in a different one.</p>
+<p><strong>Three kinds</strong>, after Hindsight's pathways: <code>world</code> (how things are),
+<code>experience</code> (what happened to us), <code>model</code> (what we concluded).</p>
+<p><strong>Recall is deterministic.</strong> BM25 over FTS5 with a recency half-life, and no
+model in the path. Recall runs at session start and on demand, so a model call
+there would tax every session for a lookup that ranking already does.</p>
+<p><strong>Extraction runs in the session, not a subprocess.</strong> Every surveyed system
+calls an LLM at retain time. A nested <code>claude -p</code> takes minutes or dies on
+auth, and it would ship memory content somewhere the conversation had not
+already been. The agent holding the conversation already knows what happened,
+so it calls <code>retain</code> itself.</p>
+<p><strong>Superseding keeps the old belief</strong> and links it to the one that replaced it.
+Delete it instead and the graph ends up asserting we always knew the new thing.</p>
+<p>One tuning note: recall gates on <strong>term coverage, not a BM25 floor</strong>. An
+absolute score floor is a function of corpus size, so a floor tuned against 75
+memories silences a store with five — which is exactly when a new install gets
+judged.</p>
+<h2 id="export-to-a-knowledge-base">Export to a knowledge base<a class="headerlink" href="#export-to-a-knowledge-base" title="Permanent link">#</a></h2>
+<p><code>mem export &lt;folder&gt;</code> writes one Markdown page per memory, one page per topic
+and an index. The links are plain relative links, so any viewer follows them.</p>
+<p>Not every memory gets a page. The export leaves out a memory that holds a
+credential, one that a newer memory replaced, and an exact copy. It also leaves
+out a memory that nobody has reviewed. The report counts each group, and
+<code>--json</code> names every memory in it.</p>
+<p>One memory store gives two layers. You say once what a memory is about, and
+that decides which layers get it:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Section</th>
+<th>What it holds</th>
+<th><code>private</code></th>
+<th><code>shared</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>machine</code></td>
+<td>How your computer and your tools work</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>access</code></td>
+<td>Your accounts and permissions</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>preference</code></td>
+<td>How you want work done</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>client</code></td>
+<td>Facts about one client</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>personal</code></td>
+<td>Personal and confidential facts</td>
+<td>yes</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>decision</code></td>
+<td>What was decided, and why</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>project</code></td>
+<td>How your systems and projects work</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>lesson</code></td>
+<td>What anyone can use again</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table></div>
+<div class="codehilite"><pre><span></span><code><span class="gp">$ </span>mem<span class="w"> </span>retain<span class="w"> </span><span class="s2">&quot;&lt;the fact&gt;&quot;</span><span class="w"> </span>--about<span class="w"> </span>lesson
+<span class="gp">$ </span>mem<span class="w"> </span>review<span class="w"> </span>--limit<span class="w"> </span><span class="m">20</span>
+<span class="gp">$ </span>mem<span class="w"> </span>verdict<span class="w"> </span>project<span class="w"> </span>3f1c0a9be2d47781
+<span class="gp">$ </span>mem<span class="w"> </span>verdict<span class="w"> </span>drop<span class="w"> </span>90ab12cd34ef5678
+<span class="gp">$ </span>mem<span class="w"> </span><span class="nb">export</span><span class="w"> </span>~/my-kb
+<span class="gp">$ </span>mem<span class="w"> </span><span class="nb">export</span><span class="w"> </span>~/team-kb<span class="w"> </span>--audience<span class="w"> </span>shared
+</code></pre></div>
+
+<p>A shared page keeps the fact and hides the name. A client, an address, an
+account number or a tenant id becomes a label such as <code>[client]</code>. The export
+finds clients in the list of <a href="#your-own-terms">your own terms</a>, and it refuses
+to run until you have one. The export cannot find a person, or a client that is
+not in the list. Read the pages before you publish them.</p>
+<p>A folder keeps its audience. A second export to the same folder uses it again,
+and an export for the other audience is refused.</p>
+<p>A verdict belongs to the text. When a memory changes, <code>mem review</code> lists it
+again. Run the export again on the same folder to update it. It removes only
+pages that an earlier export wrote.</p>
+<p><code>--all-projects</code> adds the memory folders of single projects.</p>
+<p>A page that is more than 90 days old says so, and the index counts such pages.
+An old fact can still be true, so the export keeps it.</p>
+<h3 id="give-people-a-copy-that-you-approved">Give people a copy that you approved<a class="headerlink" href="#give-people-a-copy-that-you-approved" title="Permanent link">#</a></h3>
+<p>The hourly job writes the shared folder again, so a review of today's pages
+says nothing about the pages of tomorrow. Keep a second folder for the copy
+that people read, and move only what you have read:</p>
+<div class="codehilite"><pre><span></span><code><span class="gp">$ </span>diff<span class="w"> </span>-ru<span class="w"> </span>~/loopgraph-approved<span class="w"> </span>~/loopgraph-shared
+<span class="gp">$ </span>rsync<span class="w"> </span>-a<span class="w"> </span>--delete<span class="w"> </span>--exclude<span class="w"> </span>.loopgraph-export.json<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>~/loopgraph-shared/<span class="w"> </span>~/loopgraph-approved/
+</code></pre></div>
+
+<p>Read the output of <code>diff</code> before you run <code>rsync</code>. Publish the approved folder,
+never the shared one.</p>
+<h2 id="recall-scope">Recall scope<a class="headerlink" href="#recall-scope" title="Permanent link">#</a></h2>
+<p>One store is reachable from every harness on the machine, and those harnesses
+do not all run the same vendor's model.</p>
+<p>So recall hides a sensitive memory by default. Set <code>LOOPGRAPH_MEM_SCOPE=full</code>
+to see them. The important part is that a search never pretends the hidden
+ones do not exist. It counts them and says so:</p>
+<div class="codehilite"><pre><span></span><code><span class="gp">$ </span>mem<span class="w"> </span>recall<span class="w"> </span><span class="s2">&quot;who owns that subscription&quot;</span>
+<span class="go">__withheld__  (model)</span>
+<span class="go">  3 more memories matched, but they name a client, a host or a credential,</span>
+<span class="go">  and this tool is not set up to see those. To include them, run the search</span>
+<span class="go">  again with --scope full, or run it from a tool you trust with that detail.</span>
+</code></pre></div>
+
+<p>An empty result would read as "nothing is known", which is a different and
+much worse answer.</p>
+<p>The shipped classifier knows only patterns that identify anyone's private work:
+IP addresses, emails, AWS ARNs and account ids, credential material, in-cluster
+DNS, private URLs.</p>
+<p>What it deliberately does <strong>not</strong> ship is a list of employers, clients or
+clusters. Those differ per operator, and a list of them committed to a public
+repository is the leak it was written to prevent.</p>
+<h2 id="your-own-terms">Your own terms<a class="headerlink" href="#your-own-terms" title="Permanent link">#</a></h2>
+<p>Yours go in <code>~/.loopgraph/sensitive.toml</code>, which loopgraph reads at
+classification time and never writes to. Override the location with
+<code>LOOPGRAPH_SENSITIVE_CONFIG</code>.</p>
+<div class="codehilite"><pre><span></span><code><span class="c1"># Literal terms, matched case-insensitively on word boundaries.</span>
+<span class="n">terms</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;acme&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;acme-console&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;orion&quot;</span><span class="p">]</span>
+<span class="n">terms_why</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;an internal system or client name&quot;</span>
+
+<span class="c1"># Regexes, for shapes a word list cannot express.</span>
+<span class="k">[[pattern]]</span>
+<span class="n">regex</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">&#39;\b(?:ACME|GLBX)[-_][A-Z0-9-]{2,}\b&#39;</span>
+<span class="n">why</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;a client host or tenant code&quot;</span>
+</code></pre></div>
+
+<p>Note that this is an explicit term list rather than a rule like "any three
+capitals." A classifier that fires on <code>AWS</code>, <code>SQL</code> and <code>CPU</code> marks everything,
+and one that marks everything teaches its operator to run <code>--scope full</code> by
+reflex. That is worse than having no classifier at all.</p>
+<p>Edit the file and the change takes effect immediately. There is no restart,
+because a term added after a leak scare should not have to wait for one.</p>
+<p>A config that cannot be parsed prints to stderr and is skipped. It is never
+silently ignored — a redactor that quietly stops redacting looks exactly like
+one with nothing to redact.</p>
+<h3 id="keep-the-names-out-of-a-public-repository">Keep the names out of a public repository<a class="headerlink" href="#keep-the-names-out-of-a-public-repository" title="Permanent link">#</a></h3>
+<p><code>tools/private_guard.py</code> reads the same file and refuses a commit or a push
+that carries a name from it. Here a config that cannot be parsed refuses the
+commit. A <code>[publish]</code> table takes the names that matter only there, such as
+your employer or a colleague. It does not change how a memory is labelled.</p>
+<div class="codehilite"><pre><span></span><code><span class="k">[publish]</span>
+<span class="n">terms</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;initech&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;pat lee&quot;</span><span class="p">]</span>
+
+<span class="k">[[publish.pattern]]</span>
+<span class="n">regex</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">&#39;\b10(?:\.\d{1,3}){3}\b&#39;</span>
+<span class="n">why</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;an internal address&quot;</span>
+</code></pre></div>
+
+<p>In a clone of loopgraph, <code>git config core.hooksPath "$PWD/.githooks"</code> turns the
+check on. For another repository, copy <code>.githooks/</code> and
+<code>tools/private_guard.py</code> into it. The push hook reads every new object, so it
+also stops a commit made with <code>--no-verify</code>.</p>
+<footer class="site">
+  MIT &middot; <a href="https://github.com/taylorsmithgg/loopgraph">source</a> &middot;
+  <a href="https://github.com/taylorsmithgg/loopgraph/blob/main/docs-src/memory.md">edit this page</a>
+</footer>
+</main>
+<aside class="toc" aria-label="On this page"><div class="eyebrow">On this page</div>
+<ul>
+<li><a href="#the-two-places-a-memory-lives">The two places a memory lives</a></li>
+<li><a href="#security-notes-collected-for-one-review">Security notes, collected for one review</a></li>
+<li><a href="#how-it-behaves">How it behaves</a></li>
+<li><a href="#export-to-a-knowledge-base">Export to a knowledge base</a></li>
+<li><a href="#recall-scope">Recall scope</a></li>
+<li><a href="#your-own-terms">Your own terms</a></li>
+</ul>
+</aside>
+</div>
+</body>
+</html>

@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CLI and exit codes · loopgraph</title>
+<meta name="description" content="Three separate exit-code contracts, the command surface, and the three ways to invoke the same CLI.">
+<meta property="og:title" content="CLI and exit codes · loopgraph">
+<meta property="og:description" content="Three separate exit-code contracts, the command surface, and the three ways to invoke the same CLI.">
+<meta property="og:type" content="website">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+<script>
+(function () {
+  var k = 'loopgraph-theme', r = document.documentElement;
+  try { var s = localStorage.getItem(k); if (s) r.setAttribute('data-theme', s); } catch (e) {}
+  window.addEventListener('DOMContentLoaded', function () {
+    var b = document.getElementById('theme-toggle');
+    if (!b) return;
+    b.addEventListener('click', function () {
+      var dark = r.getAttribute('data-theme') === 'dark' ||
+        (!r.getAttribute('data-theme') &&
+         window.matchMedia('(prefers-color-scheme: dark)').matches);
+      var next = dark ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem(k, next); } catch (e) {}
+    });
+  });
+})();
+</script>
+</head>
+<body>
+<header class="masthead"><div class="inner">
+  <a class="name" href="index.html">loopgraph</a>
+  <span class="tag">Deterministic goal-state substrate for agent loops</span>
+  <span class="spacer"></span>
+  <button class="util" id="theme-toggle" type="button"
+          aria-label="Switch between light and dark">theme</button>
+  <a class="util" href="https://github.com/taylorsmithgg/loopgraph">github</a>
+</div></header>
+<div class="wrap">
+<nav class="side" aria-label="Sections">
+<ul>
+<li><a href="index.html">Overview</a></li>
+</ul>
+<div class="eyebrow">Guide</div>
+<ul>
+<li><a href="cli.html" class="current">CLI &amp; exit codes</a></li>
+<li><a href="gates.html">Gates</a></li>
+<li><a href="memory.html">Memory</a></li>
+<li><a href="audit.html">Audit &amp; routing</a></li>
+</ul>
+<div class="eyebrow">Background</div>
+<ul>
+<li><a href="design.html">Design</a></li>
+<li><a href="coordination.html">Coordination design</a></li>
+<li><a href="implementation-plan.html">Implementation plan</a></li>
+<li><a href="followups.html">Open questions</a></li>
+</ul>
+<div class="eyebrow">Evidence</div>
+<ul>
+<li><a href="evidence/index.html">What was measured</a></li>
+<li><a href="evidence/corpus-baseline.html">Corpus baseline</a></li>
+<li><a href="evidence/mechanism-benchmarks.html">Mechanism benchmarks</a></li>
+<li><a href="evidence/gate-ab.html">Gate A/B bench</a></li>
+<li><a href="evidence/subagent-failure-taxonomy.html">Subagent failure taxonomy</a></li>
+<li><a href="evidence/prior-art-review.html">Prior art review</a></li>
+</ul>
+</nav>
+<main>
+<h1 id="cli-and-exit-codes">CLI and exit codes<a class="headerlink" href="#cli-and-exit-codes" title="Permanent link">#</a></h1>
+<h2 id="exit-codes">Exit codes<a class="headerlink" href="#exit-codes" title="Permanent link">#</a></h2>
+<p>There is no single exit-code convention across these subcommands. There are
+five, and confusing them in a script or a hook is a real hazard.</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Subcommand</th>
+<th>Exit 0</th>
+<th>Exit 1</th>
+<th>Exit 2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>check</code></td>
+<td>specification met (<code>terminal_state == "success"</code>)</td>
+<td>specification not (yet) met</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>run</code></td>
+<td>specification met after this run</td>
+<td>not met yet, but every targeted criterion was at least evaluated</td>
+<td>at least one criterion <strong>could not be evaluated at all</strong></td>
+</tr>
+<tr>
+<td><code>add</code>, <code>link</code>, <code>tick</code>, <code>spend</code></td>
+<td>the write went through</td>
+<td>—</td>
+<td>the write was rejected</td>
+</tr>
+<tr>
+<td><code>next</code></td>
+<td>there is <strong>nothing</strong> workable right now</td>
+<td>there is at least one workable criterion</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>mem recall</code></td>
+<td>found at least one memory</td>
+<td>found nothing</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>mem forget</code></td>
+<td>deleted it, even if only one half was left to delete</td>
+<td>—</td>
+<td>that name exists in neither the files nor the search index</td>
+</tr>
+</tbody>
+</table></div>
+<p>Read that table twice, because <code>0</code> means four different things in it:</p>
+<ul>
+<li>for <code>check</code> and <code>run</code>, <code>0</code> means "spec met"</li>
+<li>for <code>next</code>, <code>0</code> means the <em>opposite</em> of "there's work"</li>
+<li>for <code>mem recall</code>, <code>0</code> means "here is what is known" and <code>1</code> means "nothing
+  is known" — the one place a non-zero exit is not a problem</li>
+<li>for the write commands and <code>mem forget</code>, <code>0</code> means only that the work went
+  through: ordinary Unix success, safe to chain with <code>&amp;&amp;</code></li>
+</ul>
+<p>None of these generalises to the others.</p>
+<p>Two cells deserve their own note. <code>run</code> exit 2 covers a bad evidence command or
+a corrupt stored <code>expect</code>, and it <strong>outranks</strong> the success check: a batch
+containing one unevaluable criterion never reports 0, even if every other
+criterion closed. The write commands' exit 2 covers bad <code>--expect</code> JSON or
+value, an unknown <code>rel_type</code>, a duplicate id, an unknown foreign key.</p>
+<h2 id="keep-working-vs-stop-and-escalate">"Keep working" vs. "stop and escalate"<a class="headerlink" href="#keep-working-vs-stop-and-escalate" title="Permanent link">#</a></h2>
+<p>An exit code cannot tell you <em>why</em> <code>check</code> or <code>run</code> came back non-zero. Two
+very different situations share the same code:</p>
+<ul>
+<li><strong><code>None</code></strong> — the specification isn't met yet, but nothing is wrong. Keep
+  working.</li>
+<li><strong>A terminal state</strong> — <code>stalled</code>, <code>exhausted</code>, <code>blocked</code> or <code>no-op</code>. The work
+  has hit something it cannot get out of on its own, and needs a human or a
+  different strategy rather than another turn. (<code>no-op</code> means there was never
+  any work to do.)</li>
+</ul>
+<p>So: <strong>anything wiring <code>check</code> into a <code>Stop</code> hook must read <code>terminal_state</code>
+from <code>check --json</code> or <code>status --json</code>, not the exit code.</strong></p>
+<p>Treat non-zero as "keep going" and you spin forever on a genuinely <code>stalled</code>
+graph. Treat it as "stop" and you bail out of ordinary in-progress work. Only
+<code>terminal_state</code> tells them apart:</p>
+<div class="codehilite"><pre><span></span><code><span class="gp">$ </span>loopgraph<span class="w"> </span>check<span class="w"> </span>--json<span class="w"> </span><span class="p">|</span><span class="w"> </span>python3<span class="w"> </span>-c<span class="w"> </span><span class="s1">&#39;import json,sys; print(json.load(sys.stdin)[&quot;terminal_state&quot;])&#39;</span>
+<span class="go">stalled</span>
+</code></pre></div>
+
+<p>Its values are <code>null</code> (keep working), <code>"success"</code>, <code>"stalled"</code>, <code>"exhausted"</code>,
+<code>"blocked"</code> and <code>"no-op"</code>.</p>
+<h2 id="reading-the-report">Reading the report<a class="headerlink" href="#reading-the-report" title="Permanent link">#</a></h2>
+<p><code>status</code> and <code>check</code> print the same thing. The four words a criterion can
+carry are the whole vocabulary:</p>
+<div class="tablewrap"><table>
+<thead>
+<tr>
+<th>Word</th>
+<th>Means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>met</td>
+<td>the check ran and passed</td>
+</tr>
+<tr>
+<td>not met yet</td>
+<td>the check ran and did not pass</td>
+</tr>
+<tr>
+<td>never checked</td>
+<td>the check has not been run at all</td>
+</tr>
+<tr>
+<td>met, but the check is old enough to need re-running</td>
+<td>it passed, then its staleness window expired</td>
+</tr>
+</tbody>
+</table></div>
+<p>"never checked" is the one people misread. It does not judge the work. It
+says nobody has run the command yet.</p>
+<p>Below the criteria come any rules that fired, each as a sentence with its rule
+id in brackets so it can be looked up in <a href="design.html">design</a>. Every run then
+ends on the same four lines: whether the work is finished, which gates are on,
+this session's key, and the database in use. Only the first of those four
+changes as the work moves.</p>
+<h2 id="command-surface">Command surface<a class="headerlink" href="#command-surface" title="Permanent link">#</a></h2>
+<div class="codehilite"><pre><span></span><code>loopgraph on|off [--only scope|loop]     # both gates by default
+loopgraph status                         # criteria + gate state
+loopgraph claim &lt;agent&gt; --scope &lt;path|id&gt;...   # atomic, exit 3 on conflict
+loopgraph validate &lt;agent&gt; [--changed ...]     # exit 1 if premises moved
+loopgraph release &lt;agent&gt; | sweep | touch &lt;agent&gt;
+loopgraph classes --agent NAME=a,b ...         # SERIAL vs parallel, pre-dispatch
+loopgraph artifact check &lt;name&gt;                # exit 1 if it duplicates
+loopgraph drop &lt;id&gt;                            # withdraw a criterion
+loopgraph noop --reason &quot;...&quot;                  # no checkable end-state, on the record
+loopgraph baseline                             # fence the repo&#39;s own suite as a guard
+loopgraph refuse &lt;key&gt; --reason &quot;...&quot;          # make a decision reachable
+loopgraph fact add &lt;id&gt; --text &quot;...&quot; | brief   # traps to paste into dispatch
+loopgraph frontier &lt;agent&gt;                     # what a killed agent finished
+</code></pre></div>
+
+<p>Memory and the security notes it collects have their own commands:</p>
+<div class="codehilite"><pre><span></span><code>mem retain &quot;&lt;the fact&gt;&quot; --about &lt;section&gt; # save it, and say who can read it
+mem recall &quot;&lt;a few words&gt;&quot;                # search; exit 1 when nothing matches
+mem forget &lt;name&gt;                         # delete the file and the search entry
+mem reindex                               # rebuild the search index from the files
+mem review                                # memories that wait for a section
+mem verdict &lt;section&gt;|drop &lt;key&gt;...       # say what one is about, or drop it
+mem export &lt;folder&gt;                       # write your own knowledge base
+mem export &lt;folder&gt; --audience shared     # write the one for other people
+loopgraph security                        # what is waiting to be reviewed
+loopgraph security --clear                # mark everything listed as reviewed
+loopgraph security --prune                # drop notes about forgotten memories
+</code></pre></div>
+
+<p>Both <code>mem recall</code> and <code>mem forget</code> have exit codes that do not read the usual
+way. They are in the table at the top of this page.</p>
+<h2 id="invoking-it">Invoking it<a class="headerlink" href="#invoking-it" title="Permanent link">#</a></h2>
+<p>Three ways, all the same CLI:</p>
+<div class="codehilite"><pre><span></span><code>loopgraph status              # PATH shim -&gt; dist/loopgraph-shim.sh in ~/.local/bin
+/loopgraph status             # slash command -&gt; dist/slash-command.md in ~/.claude/commands
+uv run --project &lt;repo&gt; loopgraph status
+</code></pre></div>
+
+<p><code>/loopgraph</code> with no arguments shows status.</p>
+<p>The database is resolved from the <strong>current</strong> git repo, not from wherever
+loopgraph is installed — so the same command reports different state per
+project. Installable copies of the shim and the slash command both live in
+<code>dist/</code>.</p>
+<footer class="site">
+  MIT &middot; <a href="https://github.com/taylorsmithgg/loopgraph">source</a> &middot;
+  <a href="https://github.com/taylorsmithgg/loopgraph/blob/main/docs-src/cli.md">edit this page</a>
+</footer>
+</main>
+
+</div>
+</body>
+</html>
