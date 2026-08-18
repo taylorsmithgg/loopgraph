@@ -86,6 +86,17 @@ def main() -> int:
         # other's turns open forever. Guards stay in force for everyone.
         crits = [c for c in all_criteria(conn) if coord.owned_here(conn, c["id"])]
 
+        # A refusal is an explicit, recorded decision that a criterion cannot
+        # be met from here -- blocked on a production action that is somebody
+        # else's, or on access this session does not have. It must stop the
+        # gate driving at it, or the loop wedges for its whole block budget on
+        # work no amount of effort here can finish. It must NOT make the
+        # criterion disappear: that is how an open compromise becomes invisible
+        # again. So: named on the way past, not driven at.
+        refused = [c for c in crits if coord.refusal(conn, c["id"])]
+        refused_ids = {c["id"] for c in refused}
+        crits = [c for c in crits if c["id"] not in refused_ids]
+
         # A goal was stated and nothing was declared to hold it to. The gate
         # is inert with no criteria, so declaring none was always the cheapest
         # way past it - which is how a whole tool sat armed and idle. Guards
@@ -112,6 +123,11 @@ def main() -> int:
         # way past. An unenforced criterion that nobody mentions is the
         # original bug with better manners.
         loose = coord.unenforced_criteria(conn)
+        for c in refused:
+            r = coord.refusal(conn, c["id"]) or {}
+            loose.append({"id": c["id"],
+                          "statement": c["statement"],
+                          "why": "REFUSED: " + str(r.get("reason", ""))[:120]})
 
         if not crits:
             # Once per set, not once per stop. This is the path a long
