@@ -31,7 +31,9 @@ def main() -> int:
     for question, needle in CASES:
         hits = memory.recall(conn, question, k=5, scope="full")
         ids = [h["id"] for h in hits]
-        pos = next((i for i, x in enumerate(ids, 1) if needle in x.lower()), None)
+        wanted = needle if isinstance(needle, tuple) else (needle,)
+        pos = next((i for i, x in enumerate(ids, 1)
+                    if any(w in x.lower() for w in wanted)), None)
         at1 += pos == 1
         at5 += bool(pos and pos <= 5)
         if not pos:
