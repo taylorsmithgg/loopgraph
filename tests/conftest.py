@@ -17,3 +17,14 @@ def _no_operator_sensitive_config(monkeypatch, tmp_path):
     that exercise operator terms write their own config and say so.
     """
     monkeypatch.setenv("LOOPGRAPH_SENSITIVE_CONFIG", str(tmp_path / "absent.toml"))
+
+
+@pytest.fixture(autouse=True)
+def _no_harness_session_identity(monkeypatch):
+    """OMP exports PI_SESSION_ID to every tool call, and `session_key` reads it.
+
+    Left alone, the suite passes in a terminal and fails when an OMP agent runs
+    it: "no session identity" is no longer true, so ownership tests see an
+    owner they did not set. Tests that need an identity set LOOPGRAPH_SESSION.
+    """
+    monkeypatch.delenv("PI_SESSION_ID", raising=False)

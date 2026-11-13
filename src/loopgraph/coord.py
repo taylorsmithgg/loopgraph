@@ -603,8 +603,76 @@ def session_key() -> str:
     nothing.
     """
     import os
+    # PI_SESSION_ID is what OMP exports to every tool subprocess. Without it
+    # the CLI an OMP agent runs has no identity, so the criteria it adds are
+    # unowned and the gate in that same session names them and enforces none.
     return (os.environ.get("LOOPGRAPH_SESSION")
-            or os.environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID") or "")
+            or os.environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID")
+            or os.environ.get("PI_SESSION_ID") or "")
+
+
+def current_turn(conn) -> str:
+    """The user turn this session is in, when the harness reports turns.
+
+    One Claude Code session was close to one task. One OMP session is not:
+    a main session carries dozens of user messages,
+    and the criteria of message one are not the definition of done for
+    message twenty. Empty means the harness reports no turns, and everything
+    below falls back to session scope.
+    """
+    sk = session_key()
+    return (meta_get(conn, "turn:" + sk, "") or "") if sk else ""
+
+
+def turn_ordinal(conn) -> int:
+    sk = session_key()
+    return int(meta_get(conn, "turn_n:" + sk, "0") or 0) if sk else 0
+
+
+def begin_turn(conn, turn_id: str) -> int:
+    """A user message that states a goal opens a turn. Returns its ordinal.
+
+    Idempotent for one id, because a harness may announce the same prompt
+    twice. A goal that the previous turn left unanswered ends with that
+    turn: holding the new request to it is how an old question blocks an
+    unrelated answer.
+    """
+    sk = session_key()
+    if not sk or not turn_id:
+        return 0
+    n = turn_ordinal(conn)
+    if meta_get(conn, "turn:" + sk, "") == turn_id:
+        return n
+    meta_set(conn, "turn:" + sk, turn_id)
+    meta_set(conn, "turn_n:" + sk, str(n + 1))
+    meta_set(conn, _slot(conn, "goal_pending"), "")
+    meta_set(conn, _slot(conn, "spec_blocks"), "0")
+    meta_set(conn, _slot(conn, "consecutive_blocks"), "0")
+    return n + 1
+
+
+def id_prefix(conn) -> str:
+    """`T3-` in the third turn of a session, empty in the first.
+
+    Criterion ids are unique per graph, and every prompt suggests `C1`. The
+    prefix keeps the second request of a session from colliding with the
+    first one's criteria, which stay on record.
+    """
+    n = turn_ordinal(conn)
+    return f"T{n}-" if n > 1 else ""
+
+
+def _slot(conn, name: str) -> str:
+    """Meta key for per-turn state: per session once the harness reports turns.
+
+    The goal slot and both block counters were one key per graph. Sessions
+    that share a graph (every session outside a git repository does) then
+    answered for each other's goal and counted each other's blocks.
+    """
+    sk = session_key()
+    if sk and meta_get(conn, "turn:" + sk, ""):
+        return f"{name}:{sk}"
+    return name
 
 
 def owned_here(conn, node_id: str) -> bool:
@@ -633,7 +701,11 @@ def owned_here(conn, node_id: str) -> bool:
         return True
     if not session_key():
         return True
-    return flags.get("session", "") == session_key()
+    if flags.get("session", "") != session_key():
+        return False
+    # Same session, earlier turn: on record, named while open, not enforced.
+    turn, now = flags.get("turn", ""), current_turn(conn)
+    return not (turn and now and turn != now)
 
 
 def _age_days(created_at: str) -> int | None:
@@ -667,8 +739,12 @@ def unenforced_criteria(conn) -> list[dict]:
     for c in all_criteria(conn):
         if owned_here(conn, c["id"]) or derive_status(conn, c["id"]) == "closed":
             continue
-        owner = node_flags(conn, c["id"]).get("session", "")
-        why = f"owned by {owner}" if owner else "no owner recorded"
+        flags = node_flags(conn, c["id"])
+        owner = flags.get("session", "")
+        if owner and owner == session_key():
+            why = "from an earlier turn of this session"
+        else:
+            why = f"owned by {owner}" if owner else "no owner recorded"
         try:
             created = c["created_at"]          # sqlite3.Row, not a dict
         except (IndexError, KeyError):
@@ -706,53 +782,53 @@ def adopt(conn, node_id: str) -> bool:
     from .graph import get_node
     if get_node(conn, node_id) is None:
         return False
-    set_node_flags(conn, node_id, session=session_key())
+    set_node_flags(conn, node_id, session=session_key(), turn=current_turn(conn))
     return True
 
 
 def note_goal(conn, text: str) -> None:
-    if meta_get(conn, "goal_pending", ""):
+    if meta_get(conn, _slot(conn, "goal_pending"), ""):
         return                                   # first statement of it wins
-    meta_set(conn, "goal_pending", (text or "").strip()[:200])
-    meta_set(conn, "spec_blocks", "0")
+    meta_set(conn, _slot(conn, "goal_pending"), (text or "").strip()[:200])
+    meta_set(conn, _slot(conn, "spec_blocks"), "0")
     # Stamped so the janitor can age it. An unresolved goal with no date is
     # indistinguishable from one stated a minute ago, which is how twelve of
     # them sat unanswered across this machine without anyone being able to
     # say which were dead.
     import datetime as _dt
-    meta_set(conn, "goal_pending_at",
+    meta_set(conn, _slot(conn, "goal_pending_at"),
              _dt.datetime.now(_dt.timezone.utc).isoformat())
 
 
 def goal_pending(conn) -> str:
-    return meta_get(conn, "goal_pending", "") or ""
+    return meta_get(conn, _slot(conn, "goal_pending"), "") or ""
 
 
 def clear_goal(conn, reason: str = "") -> None:
-    meta_set(conn, "goal_pending", "")
-    meta_set(conn, "spec_blocks", "0")
+    meta_set(conn, _slot(conn, "goal_pending"), "")
+    meta_set(conn, _slot(conn, "spec_blocks"), "0")
     if reason:
-        meta_set(conn, "goal_waived_reason", reason[:200])
+        meta_set(conn, _slot(conn, "goal_waived_reason"), reason[:200])
 
 
 def note_spec_block(conn) -> int:
-    n = int(meta_get(conn, "spec_blocks", "0")) + 1
-    meta_set(conn, "spec_blocks", str(n))
+    n = int(meta_get(conn, _slot(conn, "spec_blocks"), "0")) + 1
+    meta_set(conn, _slot(conn, "spec_blocks"), str(n))
     return n
 
 
 def blocks_so_far(conn) -> int:
-    return int(meta_get(conn, "consecutive_blocks", "0"))
+    return int(meta_get(conn, _slot(conn, "consecutive_blocks"), "0"))
 
 
 def note_block(conn) -> int:
     n = blocks_so_far(conn) + 1
-    meta_set(conn, "consecutive_blocks", str(n))
+    meta_set(conn, _slot(conn, "consecutive_blocks"), str(n))
     return n
 
 
 def clear_blocks(conn) -> None:
-    meta_set(conn, "consecutive_blocks", "0")
+    meta_set(conn, _slot(conn, "consecutive_blocks"), "0")
 
 
 def record_audit(conn, criterion_id: str, result: dict) -> None:

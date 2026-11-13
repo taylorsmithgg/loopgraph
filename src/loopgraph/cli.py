@@ -181,9 +181,20 @@ def _print_human(conn, report) -> None:
               f"  Run `loopgraph adopt {u['id']}` to take it on, or "
               f"`loopgraph drop {u['id']}` to remove it.")
     pending = coord.goal_pending(conn)
-    if pending:
+    # The gate settles the goal at the next stop. Until then a declared
+    # criterion already answers it, and saying "nothing has been declared"
+    # sent a live agent looking for a second way to declare one.
+    declared = any(coord.owned_here(conn, c["id"])
+                   and not coord.node_flags(conn, c["id"]).get("guard")
+                   for c in all_criteria(conn))
+    if pending and not declared:
         print(f"A goal is set but nothing has been declared against it yet: "
               f"{pending}")
+    for c in all_criteria(conn):
+        if (coord.node_flags(conn, c["id"]).get("never_red")
+                and coord.owned_here(conn, c["id"])):
+            print(f"{c['id']} was declared after the work and was never seen "
+                  f"to fail. It can hold a regression, not prove the change.")
     print(STATE_WORDS.get(report["terminal_state"],
                           f"Stopped: {report['terminal_state']}."))
     print(_gate_line(conn, report.get('_db', '')))
@@ -791,6 +802,10 @@ def main(argv: list[str] | None = None) -> int:
             # rejected a malformed --expect (wrong type, unknown key,
             # uncompilable stdout_matches regex) -- see evidence.py.
             print(f"add: cannot add {args.id!r}: {exc}", file=sys.stderr)
+            if isinstance(exc, sqlite3.IntegrityError) and coord.id_prefix(conn):
+                print(f"  {args.id} is on record from an earlier turn. "
+                      f"Use {coord.id_prefix(conn)}{args.id} for this one.",
+                      file=sys.stderr)
             return 2
 
         if args.is_global:
@@ -801,6 +816,10 @@ def main(argv: list[str] | None = None) -> int:
             # Stamp the author so a second session sharing this database is
             # not held to a goal it never stated.
             coord.set_node_flags(conn, args.id, session=coord.session_key())
+            if coord.current_turn(conn):
+                coord.set_node_flags(conn, args.id, turn=coord.current_turn(conn))
+        if args.allow_green and not args.guard:
+            coord.set_node_flags(conn, args.id, never_red=True)
 
         # Entailment gate (weakness.py, arXiv:2301.12987). A check that is
         # green before the work has not been shown to distinguish done from

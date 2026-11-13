@@ -143,7 +143,8 @@ declaring a goal mid-work while the other two sat held open on criteria they
 had never heard of.
 
 So a goal belongs to whoever stated it. `add` stamps the authoring session
-(`CLAUDE_CODE_BRIDGE_SESSION_ID`, override `LOOPGRAPH_SESSION`):
+(`CLAUDE_CODE_BRIDGE_SESSION_ID`, or `PI_SESSION_ID` under OMP; override
+`LOOPGRAPH_SESSION`):
 
 | criterion | binds |
 |---|---|
@@ -165,6 +166,48 @@ specification — otherwise a neighbour's open goal would make it report failure
 forever. `status` also prints the session identity and shouts `MISMATCH` if the
 Stop hook ever sees a different one from the CLI, because that disagreement
 would disarm the gate invisibly.
+
+### One session, many requests
+
+A Claude Code session was close to one task. An OMP main session is not. It
+carries many requests, one after another.
+
+Session scope alone fails there in three ways. A met criterion from request
+one silenced the prompt for request twenty. An open one held request twenty to
+a definition of done that was not its own. And the goal slot was one key per
+graph, so two sessions in one directory answered for each other's goal.
+
+So a harness that reports turns sends `turn_id` with the prompt, and scope
+narrows to the turn:
+
+| criterion | binds |
+|---|---|
+| goal, this session, this turn | you, now |
+| goal, this session, an earlier turn | nobody; named while open, `adopt` takes it back |
+| pending goal the last turn left unanswered | nobody; it ended with that turn |
+
+A prompt under 40 characters opens no turn. "not done" and "continue" keep the
+criteria of the request they answer.
+
+Criterion ids are unique per graph and every prompt suggests `C1`. From the
+second turn of a session the prompt suggests `T2-C1`, and `add` says so when an
+id is taken.
+
+### A stop hook with a deadline
+
+OMP discards the answer of an extension handler after 30 s. A sweep that runs
+past that loses its verdict: the turn ends unjudged and the check keeps
+running. `LOOPGRAPH_GATE_BUDGET_S` gives the stop hook a budget:
+
+- A check that took longer last time than the time left is not started.
+- A check the budget cuts short leaves no run behind. Recorded as a timeout it
+  would turn a passing criterion `unproven` on every stop.
+- An open criterion the stop did not run stays open, and the block names it:
+  run `loopgraph run <id>` yourself, where no cap applies.
+- A closed criterion the stop did not re-run counts only if its last pass
+  started after the last change of the turn. Pass, edit, stop is not success.
+
+A slow check holds the turn. It never passes it.
 
 ### `stop_hook_active` is not a permission bit
 
@@ -190,6 +233,13 @@ chain starts.
 
 Installing them is opt-in: they do nothing until you wire them into your
 harness settings.
+
+For OMP, `hooks-omp/loopgraph.ts` is the wiring. It is an extension that runs
+`spec_prompt.py` on a user prompt and `loop_gate.py` on `session_stop`, and
+holds no gate logic of its own. It gates the main session only, tells the gate
+whether the turn changed anything, and skips the end-state demand for a turn
+that changed nothing. Link it into `~/.omp/agent/extensions/`; every prompt and
+stop is logged to `~/.loopgraph/omp-gate.jsonl`.
 
 `spec_prompt.py` is what makes the loop gate reachable at all. The gate is
 inert until criteria exist, so this asks once, on goal-shaped prompts, and

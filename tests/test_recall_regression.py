@@ -24,6 +24,7 @@ from one month to the next.
 import hashlib
 import importlib.util
 import os
+import sqlite3
 import tempfile
 
 import pytest
@@ -156,7 +157,18 @@ def _pinned_corpus():
     for mid, statement, created, kind, tags in rows:
         memory.retain(conn, statement, kind=kind, tags=tags, id=mid,
                       created_at=created)
+    # The rows live in the write-ahead log until a checkpoint, and the rename
+    # moves the main file only. Seen 2026-11-12: a build was renamed with its
+    # rows still in the log, the cache held zero memories, and every later run
+    # scored 0/20 in 0.2 s. Fold the log in, then count what the file holds.
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     conn.close()
+    check = sqlite3.connect(f"file:{building}?mode=ro&immutable=1", uri=True)
+    built = check.execute(
+        "SELECT count(*) FROM nodes WHERE type='memory'").fetchone()[0]
+    check.close()
+    assert built == len(rows), (
+        f"pinned corpus built {built} of {len(rows)} memories; not caching it")
     # Rename only once it is complete: an interrupted build must not be
     # picked up as a cache hit and measured as if it were the whole corpus.
     os.replace(building, path)

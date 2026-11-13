@@ -241,3 +241,113 @@ def test_green_guards_are_not_success_while_the_goal_is_unspecified(env):
     assert terminal_state(conn, {}) is None
     coord.clear_goal(conn, "waived")
     assert terminal_state(conn, {}) == "success"
+
+
+# --- turns: one session, many requests --------------------------------------
+#
+# A Claude Code session was close to one task. An OMP main session is not, and
+# the gate ran in none of them. Session scope alone would bind request twenty
+# to the criteria of request one.
+
+SECOND = "now make the export job write the totals row at the end of the file"
+
+
+@pytest.fixture
+def turns(env, monkeypatch):
+    prompt_hook = _hook("spec_prompt")
+    monkeypatch.setattr(prompt_hook, "_fence_in_background", lambda: None)
+
+    def submit_turn(prompt, turn_id):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+            {"prompt": prompt, "turn_id": turn_id})))
+        buf = io.StringIO()
+        real, sys.stdout = sys.stdout, buf
+        try:
+            prompt_hook.main()
+        finally:
+            sys.stdout = real
+        out = buf.getvalue().strip()
+        return json.loads(out) if out else {}
+
+    env.submit_turn = submit_turn
+    return env
+
+
+def _mine(env, cid, cmd):
+    conn = env.conn()
+    add_criterion(conn, cid, f"{cid} holds", cmd, {})
+    coord.set_node_flags(conn, cid, session=coord.session_key(),
+                         turn=coord.current_turn(conn))
+
+
+def test_a_met_criterion_from_turn_one_does_not_silence_turn_two(turns):
+    turns.submit_turn(GOAL, "u1")
+    _mine(turns, "C1", "true")
+    assert "decision" not in turns.stop(stop_hook_active=False)
+    out = turns.submit_turn(SECOND, "u2")
+    assert "additionalContext" in out["hookSpecificOutput"]
+    assert turns.stop(stop_hook_active=False)["decision"] == "block"
+
+
+def test_an_open_criterion_from_an_earlier_turn_is_named_not_enforced(turns):
+    turns.submit_turn(GOAL, "u1")
+    _mine(turns, "C1", "false")
+    assert turns.stop(stop_hook_active=False)["decision"] == "block"
+    turns.submit_turn(SECOND, "u2")
+    _mine(turns, "T2-C1", "true")
+    out = turns.stop(stop_hook_active=False)
+    assert "decision" not in out
+    assert "C1 (from an earlier turn of this session" in out["systemMessage"]
+
+
+def test_the_second_turn_is_told_an_id_that_is_free(turns):
+    turns.submit_turn(GOAL, "u1")
+    _mine(turns, "C1", "true")
+    out = turns.submit_turn(SECOND, "u2")
+    assert "loopgraph add T2-C1 " in out["hookSpecificOutput"]["additionalContext"]
+    # Turn one's C1 is met and on record. It must not count as this turn's
+    # declaration, or the second request of a session is never asked.
+    demand = turns.stop(stop_hook_active=False, turn_mutated=True)
+    assert demand["decision"] == "block"
+    assert "add T2-C1" in demand["reason"]
+
+
+def test_a_repeated_announcement_of_one_prompt_is_one_turn(turns):
+    turns.submit_turn(GOAL, "u1")
+    turns.submit_turn(GOAL, "u1")
+    assert coord.turn_ordinal(turns.conn()) == 1
+
+
+def test_a_new_turn_drops_the_goal_the_last_one_left_unanswered(turns):
+    turns.submit_turn(GOAL, "u1")
+    turns.submit_turn(SECOND, "u2")
+    assert coord.goal_pending(turns.conn()) == SECOND
+
+
+def test_two_sessions_in_one_graph_do_not_answer_for_each_others_goal(turns, monkeypatch):
+    """Every session outside a git repository shares one graph. With one goal
+    slot per graph, session B was asked for an end-state to A's request."""
+    turns.submit_turn(GOAL, "a1")
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-B")
+    assert coord.goal_pending(turns.conn()) == ""
+    turns.submit_turn(SECOND, "b1")
+    assert coord.goal_pending(turns.conn()) == SECOND
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-under-test")
+    assert coord.goal_pending(turns.conn()) == GOAL
+
+
+def test_a_turn_that_changed_nothing_is_not_asked_for_an_end_state(turns):
+    turns.submit_turn(GOAL, "u1")
+    assert "decision" not in turns.stop(stop_hook_active=False, turn_mutated=False)
+    assert coord.goal_pending(turns.conn()) == ""
+
+
+def test_a_turn_that_changed_something_is_still_asked(turns):
+    turns.submit_turn(GOAL, "u1")
+    assert turns.stop(stop_hook_active=False, turn_mutated=True)["decision"] == "block"
+
+
+def test_a_quiet_turn_is_still_held_to_criteria_it_declared(turns):
+    turns.submit_turn(GOAL, "u1")
+    _mine(turns, "C1", "false")
+    assert turns.stop(stop_hook_active=False, turn_mutated=False)["decision"] == "block"

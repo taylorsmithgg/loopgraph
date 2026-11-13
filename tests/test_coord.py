@@ -476,3 +476,15 @@ def test_a_legacy_unstamped_marker_loses_to_a_stamped_one(tmp_path, monkeypatch)
     c = open_db(legacy); meta_set(c, "gate_seen:sess-legacy", "1"); c.commit()
     c = open_db(fresh); meta_set(c, "gate_seen:sess-legacy", "1700000000.0"); c.commit()
     assert coord.session_graph_path() == fresh
+
+
+def test_an_omp_tool_subprocess_has_a_session_identity(monkeypatch):
+    """OMP exports PI_SESSION_ID to every tool call. Without it the CLI an OMP
+    agent runs stamps no owner, and the gate enforces none of its criteria."""
+    from loopgraph import coord
+    for name in ("LOOPGRAPH_SESSION", "CLAUDE_CODE_BRIDGE_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PI_SESSION_ID", "01a1-omp")
+    assert coord.session_key() == "01a1-omp"
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "explicit")
+    assert coord.session_key() == "explicit"

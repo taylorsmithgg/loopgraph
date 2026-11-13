@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import sqlite3
 import subprocess
 
@@ -85,13 +87,70 @@ def evaluate(expect: dict, exit_code: int, stdout: str) -> bool:
     return True
 
 
-def run_evidence(conn: sqlite3.Connection, criterion_id: str) -> sqlite3.Row:
+class BudgetCut(Exception):
+    """The caller ran out of time. The criterion's own timeout did not fire.
+
+    A stop hook has a deadline that the host sets. A check that the deadline
+    cut short decided nothing, so it leaves no run behind: recorded as a
+    timeout it would turn a passing criterion `unproven` on every stop.
+    """
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        proc.kill()
+
+
+def _run(cmd: str, limit: float) -> tuple[int | None, str, str, int]:
+    """exit code, stdout, stderr, timed_out. On a timeout nothing survives.
+
+    The shell is one process and the command it started is another. Killing
+    the shell alone left `sleep 300` running after every timeout, so the
+    command gets its own process group and the group is what dies. The same
+    holds when the caller is told to stop: a host that gives up on a stop hook
+    sends SIGTERM, and the check must not outlive the hook that started it.
+    """
+    proc = subprocess.Popen(
+        cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, errors="replace", start_new_session=True,
+    )
+
+    def on_term(signum, _frame):
+        _kill_group(proc)
+        raise SystemExit(128 + signum)
+
+    try:
+        previous = signal.signal(signal.SIGTERM, on_term)
+    except ValueError:                      # not the main thread
+        previous = None
+    try:
+        stdout, stderr = proc.communicate(timeout=limit)
+        return proc.returncode, stdout, stderr, 0
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        stdout, stderr = proc.communicate()
+        return None, stdout or "", (stderr or "") + "\n[loopgraph] timed out", 1
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+
+
+def run_evidence(
+    conn: sqlite3.Connection, criterion_id: str, max_s: float | None = None
+) -> sqlite3.Row:
+    """Run one check and record it. `max_s` is the caller's remaining budget."""
     node = get_node(conn, criterion_id)
     if node is None:
         raise ValueError(f"no such criterion: {criterion_id}")
     cmd = node["evidence_cmd"]
     if not cmd:
         raise ValueError(f"criterion {criterion_id} has no evidence command")
+    limit = node["timeout_s"]
+    cut = max_s is not None and max_s < limit
+    if cut:
+        limit = max(max_s, 0.1)
 
     started = utcnow()
     cur = conn.execute(
@@ -104,26 +163,10 @@ def run_evidence(conn: sqlite3.Connection, criterion_id: str) -> sqlite3.Row:
     exit_code = None
     stdout = stderr = ""
     try:
-        try:
-            proc = subprocess.run(
-                cmd, shell=True, capture_output=True, text=True,
-                timeout=node["timeout_s"],
-            )
-        except subprocess.TimeoutExpired as exc:
-            timed_out = 1
-            exc_stdout = exc.stdout or ""
-            exc_stderr = exc.stderr or ""
-            # TimeoutExpired.stdout/.stderr can be raw bytes even when
-            # text=True was passed to subprocess.run — decode BEFORE any
-            # string operation (e.g. the marker concat below).
-            if isinstance(exc_stdout, bytes):
-                exc_stdout = exc_stdout.decode(errors="replace")
-            if isinstance(exc_stderr, bytes):
-                exc_stderr = exc_stderr.decode(errors="replace")
-            stdout = exc_stdout
-            stderr = exc_stderr + "\n[loopgraph] timed out"
-        else:
-            exit_code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
+        exit_code, stdout, stderr, timed_out = _run(cmd, limit)
+        if timed_out and cut:
+            conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+            raise BudgetCut(criterion_id)
 
         ok = None if timed_out else int(
             evaluate(json.loads(node["expect_json"]), exit_code, stdout)
@@ -134,6 +177,8 @@ def run_evidence(conn: sqlite3.Connection, criterion_id: str) -> sqlite3.Row:
             "timed_out=?, ok=? WHERE id=?",
             (utcnow(), exit_code, stdout, stderr, timed_out, ok, run_id),
         )
+    except BudgetCut:
+        raise
     except Exception as exc:
         # Any failure after the run row was inserted (subprocess launch
         # errors, malformed expect_json, a broken evaluate() call, ...)

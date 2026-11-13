@@ -10,6 +10,28 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 STAGNATION_TURNS = 8
 
+
+def _fresh(conn, cid, since) -> bool:
+    """True when the last pass of `cid` started after the turn's last change.
+
+    The stop hook had no time to re-run this check. A pass is evidence only
+    for the state it ran against: pass, edit, stop must not read as success,
+    however short the gap. `since` is the time of the last change the harness
+    saw in this turn, or None when the turn changed nothing.
+    """
+    row = conn.execute(
+        "SELECT ok, started_at FROM runs WHERE criterion_id=? AND ok IS NOT NULL "
+        "ORDER BY id DESC LIMIT 1", (cid,)).fetchone()
+    if not row or not row["ok"]:
+        return False
+    if not since:
+        return True
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(row["started_at"]) > datetime.fromisoformat(since)
+    except (TypeError, ValueError):
+        return False                               # unreadable is not fresh
+
 SPEC_DEMAND = """\
 loopgraph: this turn is about to end with no end-state on record.
 
@@ -18,10 +40,15 @@ Stated goal: %s
 Do one of these two things, then stop:
 
 1. Declare what would make it true, and prove it:
-     loopgraph add C1 --statement "<what must be true>" --cmd "<check>" --goal
+     loopgraph add C1 --statement "<what must be true>" --cmd '<check>' --goal
+   Single quotes: in double quotes your shell expands `$(...)` now and stores
+   the result, not the check.
    The check has to be RED right now and GREEN when the work is done - `add`
    runs it and refuses it if it already passes, because a check that is
-   already green cannot tell done from not-done. Prefer a check that runs the
+   already green cannot tell done from not-done.
+   If the work is already done, the honest check is green now. Add it with
+   `--allow-green`: it goes on record as never seen to fail, and the gate
+   still re-runs it on every stop. Prefer a check that runs the
    system over one that greps the source: it admits every implementation that
    works instead of the one you happen to have in mind.
 
@@ -42,6 +69,7 @@ def main() -> int:
         ev = json.load(sys.stdin)
     except Exception:
         return 0
+    unrun, unverified = set(), []
     try:
         from loopgraph import coord
         from loopgraph.db import open_db
@@ -106,6 +134,14 @@ def main() -> int:
         pending = coord.goal_pending(conn)
         goalish = [c for c in crits
                    if not coord.node_flags(conn, c["id"]).get("guard")]
+        if pending and not goalish and ev.get("turn_mutated") is False:
+            # The harness watched the turn and it changed nothing: a question,
+            # a lookup, an analysis. Asking those for an end-state taught the
+            # agent to answer `noop` by reflex, and each ask costs a model
+            # round trip. Only the explicit False skips the demand; a harness
+            # that reports nothing keeps it.
+            coord.clear_goal(conn, "turn changed nothing")
+            pending = ""
         if pending and not goalish:
             n = coord.note_spec_block(conn)
             if n > coord.MAX_SPEC_BLOCKS:
@@ -114,7 +150,9 @@ def main() -> int:
                     "loopgraph: no criteria were declared for this goal - "
                     "the turn is ending UNVERIFIED, not verified."}))
                 return 0
-            print(json.dumps({"decision": "block", "reason": SPEC_DEMAND % pending}))
+            demand = (SPEC_DEMAND % pending).replace(
+                "add C1", "add " + coord.id_prefix(conn) + "C1")
+            print(json.dumps({"decision": "block", "reason": demand}))
             return 0
         if pending and goalish:
             coord.clear_goal(conn)                 # the contract is now real
@@ -139,11 +177,41 @@ def main() -> int:
             return 0                               # nothing of ours; not silent
         tick(conn)                                 # turn counter feeds R-01
 
+        # A host can cap how long a stop hook may run: OMP discards the answer
+        # of an extension handler after 30 s. Past that cap the verdict is
+        # lost and the turn ends unjudged, so the sweep stops in time and
+        # names what it did not run. No budget means no cap.
+        import time as _time
+        from loopgraph.evidence import BudgetCut
+        budget = float(os.environ.get("LOOPGRAPH_GATE_BUDGET_S") or 0)
+        deadline = _time.monotonic() + budget if budget > 0 else None
+
+        def last_seconds(cid):
+            row = conn.execute(
+                "SELECT started_at, ended_at FROM runs WHERE criterion_id=? "
+                "AND ended_at IS NOT NULL ORDER BY id DESC LIMIT 1", (cid,)).fetchone()
+            if not row:
+                return 0.0
+            from datetime import datetime as _dt
+            return (_dt.fromisoformat(row["ended_at"])
+                    - _dt.fromisoformat(row["started_at"])).total_seconds()
+
         def sweep(ids):
             for cid in ids:
+                left = None
+                if deadline is not None:
+                    left = deadline - _time.monotonic()
+                    # A check that took longer last time than there is left
+                    # would only burn the budget of the checks behind it.
+                    if left < max(1.0, last_seconds(cid)):
+                        unrun.add(cid)
+                        continue
                 try:
-                    run_evidence(conn, cid)
+                    run_evidence(conn, cid, max_s=left)
                     record_status(conn, cid)
+                    unrun.discard(cid)
+                except BudgetCut:
+                    unrun.add(cid)
                 except Exception:
                     pass                           # stays unproven, never closed
 
@@ -159,6 +227,15 @@ def main() -> int:
         if ts == "success":
             sweep([c["id"] for c in crits])
             ts = terminal_state(conn, cfg, only=mine)
+            # A pass this stop could not re-run counts only if nothing changed
+            # after it. The agent can run a long check itself, with no cap,
+            # and stop again.
+            since = ev.get("last_mutation_at")
+            unverified = sorted(cid for cid in unrun & mine
+                                if derive_status(conn, cid) == "closed"
+                                and not _fresh(conn, cid, since))
+            if ts == "success" and unverified:
+                ts = None
     except Exception as exc:
         print(json.dumps({"systemMessage":
             f"loopgraph: loop gate error, allowing stop ({exc})"}))
@@ -204,7 +281,15 @@ def main() -> int:
             (c["id"],)).fetchone()
         tail = ((row["stdout"] or "").strip().splitlines() or [""])[-1] if row else ""
         open_lines.append(f"  {c['id']} {st}: {c['statement']}"
-                          + (f"\n    exit={row['exit_code']} {tail}" if row else ""))
+                          + (f"\n    exit={row['exit_code']} {tail}" if row else "")
+                          + (f"\n    not run at this stop: it does not fit the "
+                             f"stop budget. Run `loopgraph run {c['id']}`."
+                             if c["id"] in unrun else ""))
+    for cid in unverified:
+        open_lines.append(
+            f"  {cid} closed, but not re-verified: its check does not fit the stop "
+            f"budget, and this turn changed something after its last pass. "
+            f"Run `loopgraph run {cid}`.")
     print(json.dumps({"decision": "block", "reason":
         "loopgraph: specification not met (block %d/%d). Do not stop and do "
         "not report success. Work the open criteria below - each line ends "
