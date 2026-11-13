@@ -1250,6 +1250,16 @@ def main(argv: list[str] | None = None) -> int:
 
     report = _report(conn, cfg)
     report["_db"] = args.db
+    if args.cmd == "check":
+        # `check` answers for this session, in its exit code and in what it
+        # shows. The JSON carried the whole graph: a stranger's open criterion
+        # and a terminal state computed over it, beside an exit code of 0.
+        own = {c["id"] for c in all_criteria(conn)
+               if coord.owned_here(conn, c["id"])}
+        report["statuses"] = {k: v for k, v in report["statuses"].items() if k in own}
+        report["workable"] = [k for k in report["workable"] if k in own]
+        report["blocked"] = {k: v for k, v in report["blocked"].items() if k in own}
+        report["terminal_state"] = terminal_state(conn, cfg, only=own)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:

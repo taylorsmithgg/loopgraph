@@ -411,3 +411,30 @@ def test_run_without_an_id_runs_only_what_this_session_answers_for(turns, monkey
     assert main(["--db", turns.path, "run"]) == 0          # mine passed; theirs is theirs
     assert not theirs.exists()                             # and was not even run
     assert f"{suggested} passed" in capsys.readouterr().err
+
+
+def test_check_shows_only_what_it_answers_for_and_status_shows_the_board(turns, capsys):
+    """`check` exited 0 for this session and printed another session's open
+    criterion as "not met yet". The agent believed the words, not the code."""
+    from loopgraph.cli import main
+    conn = turns.conn()
+    add_criterion(conn, "THEIRS", "their goal", "false", {})
+    coord.set_node_flags(conn, "THEIRS", session="session-A")
+    main(["--db", turns.path, "run", "THEIRS"])
+    suggested = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    _mine(turns, suggested, "true")
+    main(["--db", turns.path, "run"])
+    capsys.readouterr()
+
+    assert main(["--db", turns.path, "check"]) == 0
+    shown = capsys.readouterr().out
+    assert "THEIRS not met yet" not in shown
+    assert "THEIRS is open but nothing in this session enforces it" in shown
+
+    assert main(["--db", turns.path, "check", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert list(report["statuses"]) == [suggested]
+    assert report["terminal_state"] == "success"
+
+    main(["--db", turns.path, "status"])
+    assert "THEIRS not met yet" in capsys.readouterr().out
