@@ -54,6 +54,7 @@ NAV: list[tuple[str, list[tuple[str, str]]]] = [
         ("evidence/index", "What was measured"),
         ("evidence/corpus-baseline", "Corpus baseline"),
         ("evidence/mechanism-benchmarks", "Mechanism benchmarks"),
+        ("evidence/gate-ab", "Gate A/B bench"),
         ("evidence/subagent-failure-taxonomy", "Subagent failure taxonomy"),
         ("evidence/prior-art-review", "Prior art review"),
     ]),

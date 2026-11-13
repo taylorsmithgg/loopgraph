@@ -383,3 +383,35 @@ def test_a_repository_with_no_commit_yet_is_still_watched(omp, tmp_path):
     quiet = omp(prompt(SECOND), bash("python3 report.py"), STOP)
     assert omp.log()[-1]["mutated"] is False
     assert quiet[-1]["result"] is None
+
+
+# --- a trial needs a control ------------------------------------------------------
+
+def test_a_control_turn_is_measured_and_never_asked(omp, tmp_path):
+    omp.git_init()
+    out = omp(prompt(GOAL), CONTEXT, sh("echo x >> README.md"), bash("python3 build.py"), STOP,
+              LOOPGRAPH_OMP_CONTROL_PCT="100")
+    assert out[1]["result"] is None                    # no contract in the context
+    assert out[-1]["result"] is None                   # no question at the stop
+    rows = omp.log()
+    assert [(r["event"], r["arm"]) for r in rows] == [("prompt", "control"), ("stop", "control")]
+    assert rows[-1]["mutated"] is True                 # and still counted
+    assert not list((tmp_path / ".loopgraph").glob("*.db"))     # the gate never ran
+
+
+def test_the_arm_belongs_to_the_session_and_both_arms_occur(omp):
+    """A gated turn leaves criteria and `loopgraph add` calls behind. A control
+    turn later in that session would inherit them, so turns do not switch arm."""
+    seen = {}
+    for n in range(12):
+        session = f"session-{n}"
+        omp(prompt(GOAL), STOP, prompt(SECOND), STOP, DRIVER_SESSION=session, LOOPGRAPH_OMP_CONTROL_PCT="50")
+        arms = {row["arm"] for row in omp.log() if row["session"] == session}
+        assert len(arms) == 1, (session, arms)
+        seen[session] = arms.pop()
+    assert set(seen.values()) == {"gate", "control"}
+
+
+def test_without_a_trial_every_turn_is_gated(omp):
+    omp(prompt(GOAL), STOP)
+    assert {row["arm"] for row in omp.log()} == {"gate"}

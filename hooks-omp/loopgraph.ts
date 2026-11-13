@@ -99,9 +99,29 @@ const EVAL_WRITES =
 const SHELL_WRITES =
   /(?<![0-9&<>])>>?\s*(?![&>])(?!\/dev\/)(?!(?:\/private)?\/tmp\/)(?!\/var\/folders\/)["']?[\w.~$/-]|\b(tee|rm|mv|cp|mkdir|rmdir|touch|chmod|chown|ln|truncate|install|patch|dd)\s+(?!-{1,2}help\b)\S|\bsed\s+(-\w*i|--in-place)|\bgit\s+(add|apply|checkout|restore|reset|stash|clean|rm|mv|cherry-pick|revert|am)\b|\b(npm|pnpm|yarn|bun)\s+(install|add|remove|i)\b|\buv\s+(add|remove|sync|pip\s+install)\b|\bpip3?\s+install\b/;
 
+/**
+ * A trial needs a control. With LOOPGRAPH_OMP_CONTROL_PCT set, that share of
+ * sessions runs with the gate silent: no contract, no question, no
+ * continuation. The adapter still measures whether each turn changed anything
+ * and logs the stop, so the two arms can be compared on the same count.
+ *
+ * The arm belongs to the session, not the turn. A gated turn leaves its
+ * `loopgraph add` calls in the conversation and its criteria in the graph, and
+ * a later control turn in that session would inherit both. The arm is a hash
+ * of the session id: a person cannot pick it and a resume cannot move it.
+ */
+const CONTROL_PCT = Number(process.env.LOOPGRAPH_OMP_CONTROL_PCT) || 0;
+
+function armOf(session: string): "gate" | "control" {
+  if (CONTROL_PCT <= 0) return "gate";
+  const draw = Number.parseInt(createHash("sha256").update(session).digest("hex").slice(0, 8), 16) % 100;
+  return draw < CONTROL_PCT ? "control" : "gate";
+}
+
 type Turn = {
   /** Unique per real user prompt. A continuation keeps it. */
   id: string;
+  arm: "gate" | "control";
   text: string;
   /** The contract the prompt hook returned, placed after the user message. */
   contract: string | null;
@@ -445,8 +465,10 @@ export default function (pi: API): void {
       const current = turns.get(id);
       if (current && current.open && current.text === text) return undefined;
       counter += 1;
+      const turnId = `${Date.now().toString(36)}-${counter}`;
       const turn: Turn = {
-        id: `${Date.now().toString(36)}-${counter}`,
+        id: turnId,
+        arm: armOf(id),
         text,
         contract: null,
         mutated: false,
@@ -459,6 +481,10 @@ export default function (pi: API): void {
       };
       turns.set(id, turn);
       turn.snap = await snapshot(cwdOf(ctx));
+      if (turn.arm === "control") {
+        record({ event: "prompt", session: id, turn: turn.id, arm: turn.arm, contract: false });
+        return undefined;
+      }
       const { out, error } = await runHook(
         "spec_prompt.py",
         { hook_event_name: "UserPromptSubmit", prompt: text, cwd: cwdOf(ctx), turn_id: turn.id },
@@ -470,7 +496,7 @@ export default function (pi: API): void {
       const specific = out.hookSpecificOutput;
       const contract = specific && typeof specific === "object" ? (specific as Rec).additionalContext : undefined;
       if (typeof contract === "string" && contract) turn.contract = contract;
-      record({ event: "prompt", session: id, turn: turn.id, contract: turn.contract !== null, error });
+      record({ event: "prompt", session: id, turn: turn.id, arm: turn.arm, contract: turn.contract !== null, error });
       return undefined;
     });
   }
@@ -515,6 +541,11 @@ export default function (pi: API): void {
     // Looks that do not finish in time leave the question open, and an open
     // question is answered "changed": the turn is asked, not waved through.
     if (!(await settled(turn, SETTLE_MS))) changed(turn, new Date().toISOString());
+    if (turn.arm === "control") {
+      record({ event: "stop", session: id, turn: turn.id, arm: turn.arm, mutated: turn.mutated, decision: "pass", ms: Date.now() - started });
+      turn.open = false;
+      return undefined;
+    }
     const { out, error } = await runHook(
       "loop_gate.py",
       {
@@ -536,6 +567,7 @@ export default function (pi: API): void {
       event: "stop",
       session: id,
       turn: turn.id,
+      arm: turn.arm,
       mutated: turn.mutated,
       decision: blocked ? "continue" : "pass",
       note,

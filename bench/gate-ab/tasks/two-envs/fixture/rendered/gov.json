@@ -1,0 +1,14 @@
+{
+  "cors": {
+    "origins": [
+      "https://portal.example.gov"
+    ]
+  },
+  "environment": "gov",
+  "features": {
+    "export": false,
+    "reports": true
+  },
+  "region": "us-gov-west-1",
+  "service": "reports-api"
+}

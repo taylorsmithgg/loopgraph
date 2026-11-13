@@ -854,6 +854,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"  cmd: {args.evidence_cmd}\n"
                     "  Write the check that is red right now and green when the "
                     "work is finished.\n"
+                    "  If the work is already finished, the honest check is green "
+                    "now: add it with --allow-green.\n"
                     "  If it is a regression fence that must simply stay green, "
                     "add it with --guard.",
                     file=sys.stderr,

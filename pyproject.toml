@@ -26,6 +26,10 @@ loopgraph = "loopgraph.cli:main"
 [dependency-groups]
 dev = ["pytest>=8.0"]
 
+[tool.pytest.ini_options]
+# bench/ holds fixtures with test files of their own. They are not this suite.
+testpaths = ["tests"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
