@@ -19,7 +19,9 @@ from .state import blocked, record_status, statuses, workable
 from .weakness import BASE_SCORE, weakness
 
 
-def _report(conn, cfg) -> dict:
+def _report(conn, cfg, only=None) -> dict:
+    # `only` narrows every field to one session's criteria. `check` passes
+    # it; `status` shows the board and does not.
     # One clock reading threaded through every call below. Each of these
     # independently defaults to datetime.now(timezone.utc) when `now` is
     # omitted, and terminal_state() recomputes statuses()/evaluate_rules()
@@ -29,12 +31,13 @@ def _report(conn, cfg) -> dict:
     # within the same report. This is a single consistent clock, not
     # caching: status is still recomputed on every read.
     now = datetime.now(timezone.utc)
+    keep = (lambda k: True) if only is None else (lambda k: k in only)
     return {
-        "statuses": statuses(conn, now=now),
-        "workable": workable(conn, now=now),
-        "blocked": blocked(conn, now=now),
-        "rules": evaluate_rules(conn, cfg, now=now),
-        "terminal_state": terminal_state(conn, cfg, now=now),
+        "statuses": statuses(conn, now=now, only=only),
+        "workable": [k for k in workable(conn, now=now) if keep(k)],
+        "blocked": {k: v for k, v in blocked(conn, now=now).items() if keep(k)},
+        "rules": evaluate_rules(conn, cfg, now=now, only=only),
+        "terminal_state": terminal_state(conn, cfg, now=now, only=only),
     }
 
 
@@ -129,11 +132,10 @@ def _rule_line(rule: dict) -> str:
 
 
 def _print_human(conn, report, only=None) -> None:
-    # `check` answers for this session. Listing a stranger's open criterion
-    # beside its own, in the same words, read as "yours is not met either".
-    # Strangers' criteria still get their own line further down.
-    st = {k: v for k, v in report["statuses"].items()
-          if only is None or k in only}
+    # `only` is the set the report was built for. A stranger's open criterion
+    # listed beside the caller's own, in the same words, read as "yours is
+    # not met either". It still gets its own line further down.
+    st = report["statuses"]
     counts = {s: sum(1 for v in st.values() if v == s) for s in set(st.values())}
     if not counts:
         print("Nothing is being tracked here yet.")
@@ -162,7 +164,8 @@ def _print_human(conn, report, only=None) -> None:
         print(f"{cid} is waiting for {', '.join(deps)}")
     for rule in report["rules"]:
         print(_rule_line(rule))
-    aud = coord.audit_state(conn)
+    aud = {k: [c for c in v if only is None or c in only]
+           for k, v in coord.audit_state(conn).items()}
     if aud["gameable"]:
         print("These checks could pass without the work being done: "
               + ", ".join(aud["gameable"]))
@@ -1248,31 +1251,23 @@ def main(argv: list[str] | None = None) -> int:
         print(add_spend(conn, args.tokens))
         return 0
 
-    report = _report(conn, cfg)
+    # `check` answers for this session, in its exit code and in everything it
+    # shows: statuses, rules, the terminal state and the audit lines. A
+    # stranger's criterion appears once, in the line that says nothing here
+    # enforces it. `status` shows the board.
+    own = None if args.cmd == "status" else {
+        c["id"] for c in all_criteria(conn) if coord.owned_here(conn, c["id"])}
+    report = _report(conn, cfg, only=own)
     report["_db"] = args.db
-    if args.cmd == "check":
-        # `check` answers for this session, in its exit code and in what it
-        # shows. The JSON carried the whole graph: a stranger's open criterion
-        # and a terminal state computed over it, beside an exit code of 0.
-        own = {c["id"] for c in all_criteria(conn)
-               if coord.owned_here(conn, c["id"])}
-        report["statuses"] = {k: v for k, v in report["statuses"].items() if k in own}
-        report["workable"] = [k for k in report["workable"] if k in own]
-        report["blocked"] = {k: v for k, v in report["blocked"].items() if k in own}
-        report["terminal_state"] = terminal_state(conn, cfg, only=own)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
-        _print_human(conn, report, only=None if args.cmd == "status" else {
-            c["id"] for c in all_criteria(conn)
-            if coord.owned_here(conn, c["id"])})
+        _print_human(conn, report, only=own)
         # Two live agents finished the work, read "not met yet" here, and went
         # looking for what was wrong with a check that had simply not run
         # since before the work.
         if args.cmd in ("check", "status") and any(
-                v in ("open", "unproven") and (
-                    args.cmd == "status" or coord.owned_here(conn, k))
-                for k, v in report["statuses"].items()):
+                v in ("open", "unproven") for v in report["statuses"].values()):
             print("These are the last recorded results; nothing was run just "
                   "now. `loopgraph run` runs the checks again.")
     # `status` is a report and always succeeds. Only `check` (and `run`)

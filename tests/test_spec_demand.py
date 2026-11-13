@@ -415,26 +415,37 @@ def test_run_without_an_id_runs_only_what_this_session_answers_for(turns, monkey
 
 def test_check_shows_only_what_it_answers_for_and_status_shows_the_board(turns, capsys):
     """`check` exited 0 for this session and printed another session's open
-    criterion as "not met yet". The agent believed the words, not the code."""
+    criterion as "not met yet". The agent believed the words, not the code.
+
+    THEIRS is not a goal and has no goal above it, so it also trips the
+    orphan rule, and its audit says it can be gamed: every channel a
+    stranger's criterion can reach the caller through."""
     from loopgraph.cli import main
     conn = turns.conn()
-    add_criterion(conn, "THEIRS", "their goal", "false", {})
+    add_criterion(conn, "THEIRS", "their check", "false", {})
     coord.set_node_flags(conn, "THEIRS", session="session-A")
+    coord.record_audit(conn, "THEIRS", {"ok": True, "gameable": True, "cheat_class": "shortcut"})
     main(["--db", turns.path, "run", "THEIRS"])
     suggested = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
     _mine(turns, suggested, "true")
     main(["--db", turns.path, "run"])
     capsys.readouterr()
 
+    main(["--db", turns.path, "status"])
+    board = capsys.readouterr().out
+    assert "THEIRS not met yet" in board                 # the board shows it
+
     assert main(["--db", turns.path, "check"]) == 0
     shown = capsys.readouterr().out
-    assert "THEIRS not met yet" not in shown
-    assert "THEIRS is open but nothing in this session enforces it" in shown
+    # One note, two lines: what it is, and adopt or drop. Nowhere else.
+    named = [line for line in shown.splitlines() if "THEIRS" in line]
+    assert len(named) == 2, shown
+    assert named[0].startswith("THEIRS is open but nothing in this session enforces it")
+    assert named[1].startswith("  Run `loopgraph adopt THEIRS`")
 
     assert main(["--db", turns.path, "check", "--json"]) == 0
-    report = json.loads(capsys.readouterr().out)
+    raw = capsys.readouterr().out
+    report = json.loads(raw)
+    assert "THEIRS" not in raw
     assert list(report["statuses"]) == [suggested]
     assert report["terminal_state"] == "success"
-
-    main(["--db", turns.path, "status"])
-    assert "THEIRS not met yet" in capsys.readouterr().out
