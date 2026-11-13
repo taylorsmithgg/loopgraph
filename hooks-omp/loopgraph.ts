@@ -229,16 +229,24 @@ function git(cwd: string, args: string[]): Promise<string | typeof REFUSED | nul
  * unknown must never read as "nothing here to watch".
  */
 async function fingerprint(cwd: string): Promise<Snap> {
-  const head = await git(cwd, ["rev-parse", "--show-toplevel", "HEAD"]);
-  if (head === REFUSED) return NOT_A_REPOSITORY;
-  if (head === null) return null;
+  const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  if (top === REFUSED) return NOT_A_REPOSITORY;
+  if (top === null) return null;
+  // A repository before its first commit has no HEAD and is still a
+  // repository. Asked for both at once, git refused, and the tree of a new
+  // project went unwatched. With no commit there is nothing to diff against,
+  // so every file is listed and its size and time stand in for its content.
+  const commit = await git(cwd, ["rev-parse", "--verify", "-q", "HEAD"]);
+  if (commit === null) return null;
+  const born = commit !== REFUSED;
   const [diff, untracked] = await Promise.all([
-    git(cwd, ["diff", "HEAD", "--no-ext-diff", "--binary"]),
-    git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]),
+    born ? git(cwd, ["diff", "HEAD", "--no-ext-diff", "--binary"]) : Promise.resolve(""),
+    git(cwd, ["ls-files", "--others", ...(born ? [] : ["--cached"]), "--exclude-standard", "-z"]),
   ]);
   if (typeof diff !== "string" || typeof untracked !== "string") return null;
+  const head = `${top}${born ? commit : "unborn"}`;
   const hash = createHash("sha1").update(head).update("\0").update(diff);
-  const root = head.split("\n")[0];
+  const root = top.trim();
   for (const file of untracked.split("\0")) {
     if (!file) continue;
     hash.update(`\0${file}`);

@@ -368,3 +368,18 @@ def test_a_git_too_slow_to_answer_at_the_prompt_is_not_no_repository(omp, tmp_pa
               LOOPGRAPH_OMP_SNAPSHOT_MS="700", LOOPGRAPH_OMP_SETTLE_MS="1500")
     assert omp.log()[-1]["mutated"] is True
     assert out[-1]["result"]["continue"] is True
+
+
+def test_a_repository_with_no_commit_yet_is_still_watched(omp, tmp_path):
+    """`git init`, no commit. Asked for the top level and HEAD in one call,
+    git refused, the tree read as "no repository", and a write that the
+    command did not show went unseen."""
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q"], cwd=str(work), check=True, capture_output=True)
+    (work / "main.py").write_text("x = 1\n")
+    out = omp(prompt(GOAL), sh("echo 'x = 2' > main.py"), bash("python3 build.py"), STOP)
+    assert omp.log()[-1]["mutated"] is True
+    assert out[-1]["result"]["continue"] is True
+    quiet = omp(prompt(SECOND), bash("python3 report.py"), STOP)
+    assert omp.log()[-1]["mutated"] is False
+    assert quiet[-1]["result"] is None
