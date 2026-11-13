@@ -7,6 +7,7 @@ a session when the hook cannot run.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,7 +38,7 @@ def omp(tmp_path):
         "LOOPGRAPH_AUDIT": "0",
         "LOOPGRAPH_OMP_GATE_LOG": str(tmp_path / "gate.jsonl"),
     }
-    for name in ("PI_SESSION_ID", "LOOPGRAPH_SESSION", "CLAUDE_CODE_BRIDGE_SESSION_ID"):
+    for name in ("PI_SESSION_ID", "PI_SESSION_FILE", "LOOPGRAPH_SESSION", "CLAUDE_CODE_BRIDGE_SESSION_ID", "OMPCODE"):
         env.pop(name, None)
 
     def run(*steps, **override):
@@ -75,7 +76,7 @@ def test_a_turn_that_changed_a_file_and_declared_nothing_is_continued(omp):
     stop = out[-1]["result"]
     assert stop["continue"] is True
     assert stop["additionalContext"].startswith("[gate continuation] loopgraph:")
-    assert "loopgraph add C1" in stop["additionalContext"]
+    assert re.search(r"loopgraph add [0-9a-f]{12}-C1 ", stop["additionalContext"])
 
 
 def test_a_turn_that_changed_nothing_ends(omp):
@@ -88,7 +89,7 @@ def test_the_contract_sits_after_the_user_message_for_the_whole_turn(omp):
     out = omp(prompt(GOAL), CONTEXT, CONTEXT)
     first, second = (step["result"]["messages"] for step in out[1:])
     assert [m["role"] for m in first] == ["user", "custom", "assistant"]
-    assert "loopgraph add C1" in first[1]["content"]
+    assert re.search(r"loopgraph add [0-9a-f]{12}-C1 ", first[1]["content"])
     assert first == second                      # a stable prefix for the provider cache
 
 
@@ -269,3 +270,101 @@ def test_a_slow_check_passed_before_a_shell_write_is_run_again(omp):
     held = out[-1]["result"]
     assert held is not None and "C1 closed, but not re-verified" in held["additionalContext"]
     assert subprocess.run(["pgrep", "-f", "sleep 41.0733"], capture_output=True).returncode != 0
+
+
+def test_a_bare_id_that_is_taken_names_the_free_one(omp):
+    """The agent ignores the suggestion and types `C1`. An old session left a
+    `C1` in this graph. The refusal must say which id works."""
+    out = omp(prompt(GOAL),
+              {"event": "exec", "session": "old-session", "payload": {"argv": [
+                  sys.executable, "-m", "loopgraph.cli", "add", "C1", "--statement", "old",
+                  "--cmd", "false", "--goal", "--no-audit"]}},
+              loopgraph("add", "C1", "--statement", "new", "--cmd", "test -f ready.txt", "--goal", "--no-audit"))
+    assert out[1]["result"]["status"] == 0, out[1]["result"]["stderr"]
+    refused = out[2]["result"]
+    assert refused["status"] == 2
+    assert re.search(r"Use [0-9a-f]{12}-C1\.", refused["stderr"])
+
+
+# --- who is declaring ---------------------------------------------------------
+
+REAL = "01a00000-0000-7000-8000-000000000002"
+
+
+def test_a_criterion_declared_from_the_python_kernel_is_still_this_sessions(omp):
+    """OMP's Python kernel keeps the PI_SESSION_ID the OMP process inherited.
+    A live agent declared from it, the gate took the criterion for a
+    stranger's, asked twice more and ended the turn unverified."""
+    kernel = {"PI_SESSION_ID": "the-session-that-launched-omp",
+              "PI_SESSION_FILE": f"/x/sessions/-tmp-/2026-11-13T00-07-54-000Z_{REAL}.jsonl"}
+    add = loopgraph("add", "C1", "--statement", "flag", "--cmd", "test -f ready.txt", "--goal", "--no-audit")
+    add["payload"]["env"] = kernel
+    out = omp(prompt(GOAL), add, {"event": "tool_result", "payload": EDIT}, STOP, DRIVER_SESSION=REAL)
+    assert out[1]["result"]["status"] == 0, out[1]["result"]["stderr"]
+    held = out[-1]["result"]
+    assert "specification not met" in held["additionalContext"]     # its own, so enforced
+
+
+# --- a stop has 30 seconds ----------------------------------------------------
+
+def test_slow_git_does_not_cost_the_stop_its_verdict(omp, tmp_path):
+    """Many tool calls, each followed by a look at the tree, in a repository
+    where git takes longer than a look may. Queued, those looks outlast the
+    handler and the turn ends unjudged. The stop must still give a verdict."""
+    omp.git_init()
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    real = shutil.which("git")
+    (fake / "git").write_text(
+        "#!/bin/sh\n"
+        f"case \"$*\" in *diff*|*ls-files*) [ -f \"{tmp_path}/slow.flag\" ] && exec sleep 30;; esac\n"
+        f"exec {real} \"$@\"\n")
+    (fake / "git").chmod(0o755)
+    steps = [prompt(GOAL), sh(f"touch {tmp_path}/slow.flag")]
+    steps += [bash("python3 build.py")] * 25
+    out = omp(*steps, STOP, PATH=f"{fake}:{os.environ['PATH']}",
+              LOOPGRAPH_OMP_SNAPSHOT_MS="700", LOOPGRAPH_OMP_SETTLE_MS="1500")
+    stop = omp.log()[-1]
+    assert stop["ms"] < 6000
+    assert stop["mutated"] is True                     # unknown is not "unchanged"
+    assert out[-1]["result"]["continue"] is True       # and the gate did run
+
+
+def test_under_omp_a_declaration_starts_no_audit_and_status_does_not_ask_for_one(omp, tmp_path):
+    """The audit is a model request whose verdict was "gameable" for 70 of 71
+    criteria. Two live agents chased the "never audited" line into `game`."""
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "codex").write_text(f"#!/bin/sh\ntouch {tmp_path}/codex-ran\n")
+    (fake / "codex").chmod(0o755)
+    env = {"OMPCODE": "1", "LOOPGRAPH_AUDIT": "", "PATH": f"{fake}:{os.environ['PATH']}"}
+    add = loopgraph("add", "C1", "--statement", "flag", "--cmd", "test -f ready.txt", "--goal")
+    status = loopgraph("status")
+    for step in (add, status):
+        step["payload"]["env"] = env
+    status["payload"]["capture"] = True
+    out = omp(prompt(GOAL), add, sh("sleep 1"), status)
+    assert out[1]["result"]["status"] == 0, out[1]["result"]["stderr"]
+    assert not (tmp_path / "codex-ran").exists()
+    assert "audited" not in out[3]["result"]["stdout"]
+
+
+def test_a_git_too_slow_to_answer_at_the_prompt_is_not_no_repository(omp, tmp_path):
+    """git timed out on the first look. Read as "no repository", that left the
+    turn to the command text, and `python3 build.py` says nothing: the write
+    went unseen and the turn ended unjudged."""
+    omp.git_init()
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    real = shutil.which("git")
+    (fake / "git").write_text(
+        "#!/bin/sh\n"
+        f"case \"$*\" in *rev-parse*HEAD*) [ -f \"{tmp_path}/slow.flag\" ] && exec sleep 30;; esac\n"
+        f"exec {real} \"$@\"\n")
+    (fake / "git").chmod(0o755)
+    (tmp_path / "slow.flag").write_text("")
+    out = omp(prompt(GOAL), sh("echo x >> README.md"), bash("python3 build.py"), STOP,
+              PATH=f"{fake}:{os.environ['PATH']}",
+              LOOPGRAPH_OMP_SNAPSHOT_MS="700", LOOPGRAPH_OMP_SETTLE_MS="1500")
+    assert omp.log()[-1]["mutated"] is True
+    assert out[-1]["result"]["continue"] is True

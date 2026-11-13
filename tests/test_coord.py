@@ -488,3 +488,18 @@ def test_an_omp_tool_subprocess_has_a_session_identity(monkeypatch):
     assert coord.session_key() == "01a1-omp"
     monkeypatch.setenv("LOOPGRAPH_SESSION", "explicit")
     assert coord.session_key() == "explicit"
+
+
+def test_the_session_file_outranks_an_inherited_session_id(monkeypatch):
+    """Measured in an OMP Python kernel: PI_SESSION_ID was the id of the
+    session that had launched OMP, PI_SESSION_FILE named the real one."""
+    from loopgraph import coord
+    for name in ("LOOPGRAPH_SESSION", "CLAUDE_CODE_BRIDGE_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    real = "01a00000-0000-7000-8000-000000000002"
+    monkeypatch.setenv("PI_SESSION_ID", "01a00000-0000-7000-8000-000000000001")
+    monkeypatch.setenv("PI_SESSION_FILE", f"/s/-tmp-/2026-11-13T00-07-54-000Z_{real}.jsonl")
+    assert coord.session_key() == real
+    # A subagent transcript is named for the agent. Its id is the variable.
+    monkeypatch.setenv("PI_SESSION_FILE", f"/s/-tmp-/2026-11-13T00-07-54-000Z_{real}/Scout.jsonl")
+    assert coord.session_key() == "01a00000-0000-7000-8000-000000000001"

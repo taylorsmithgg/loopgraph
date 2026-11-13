@@ -128,8 +128,12 @@ def _rule_line(rule: dict) -> str:
     return f"{words[:1].upper()}{words[1:]}: {detail.split(': ', 1)[1]} ({rid})"
 
 
-def _print_human(conn, report) -> None:
-    st = report["statuses"]
+def _print_human(conn, report, only=None) -> None:
+    # `check` answers for this session. Listing a stranger's open criterion
+    # beside its own, in the same words, read as "yours is not met either".
+    # Strangers' criteria still get their own line further down.
+    st = {k: v for k, v in report["statuses"].items()
+          if only is None or k in only}
     counts = {s: sum(1 for v in st.values() if v == s) for s in set(st.values())}
     if not counts:
         print("Nothing is being tracked here yet.")
@@ -168,7 +172,7 @@ def _print_human(conn, report) -> None:
               + ", ".join(aud["sabotage_only"])
               + ". That defeats any check, so it is not a reason to rewrite "
               "these.")
-    if aud["unaudited"]:
+    if aud["unaudited"] and not coord.in_omp():
         n = len(aud["unaudited"])
         print(f"{n} {'check has' if n == 1 else 'checks have'} never been "
               f"audited ({', '.join(aud['unaudited'][:5])}). Run "
@@ -802,9 +806,11 @@ def main(argv: list[str] | None = None) -> int:
             # rejected a malformed --expect (wrong type, unknown key,
             # uncompilable stdout_matches regex) -- see evidence.py.
             print(f"add: cannot add {args.id!r}: {exc}", file=sys.stderr)
-            if isinstance(exc, sqlite3.IntegrityError) and coord.id_prefix(conn):
-                print(f"  {args.id} is on record from an earlier turn. "
-                      f"Use {coord.id_prefix(conn)}{args.id} for this one.",
+            prefix = coord.id_prefix(conn)
+            if (isinstance(exc, sqlite3.IntegrityError) and prefix
+                    and not args.id.startswith(prefix)):
+                print(f"  {args.id} is taken in this graph: an earlier turn or "
+                      f"another session declared it. Use {prefix}{args.id}.",
                       file=sys.stderr)
             return 2
 
@@ -812,6 +818,12 @@ def main(argv: list[str] | None = None) -> int:
             coord.set_node_flags(conn, args.id, **{"global": True})
         if args.guard:
             coord.set_node_flags(conn, args.id, guard=True)
+        elif coord.prefix_owner(conn, args.id) and not args.is_global:
+            # The id carries a prefix that one prompt handed to one session.
+            # That is a better statement of who is declaring than the
+            # environment of whichever process the agent ran this from.
+            owner, turn = coord.prefix_owner(conn, args.id)
+            coord.set_node_flags(conn, args.id, session=owner, turn=turn)
         elif coord.session_key() and not args.is_global:
             # Stamp the author so a second session sharing this database is
             # not held to a goal it never stated.
@@ -854,7 +866,12 @@ def main(argv: list[str] | None = None) -> int:
                     "toward one guessed implementation instead of the outcome.",
                     file=sys.stderr,
                 )
-        if not args.audit and not args.no_audit \
+        # Not by default under OMP. Of 71 criteria audited on this machine, 70
+        # came back gameable, so the verdict told the agent nothing, and each
+        # audit is a model request. Two live OMP agents read the "never
+        # audited" line, ran `game`, waited 30 s on it, and one then dropped a
+        # sound criterion. `--audit` and `loopgraph game` still run one.
+        if not args.audit and not args.no_audit and not coord.in_omp() \
                 and os.environ.get("LOOPGRAPH_AUDIT", "") != "0":
             # Audit by default WITHOUT blocking: the reasoning is ~20s and
             # irreducible, so detach it rather than make authoring wait.
@@ -942,12 +959,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "run":
-        targets = [args.id] if args.id else [c["id"] for c in all_criteria(conn)]
+        # Without an id this runs what the caller answers for, and no more.
+        # It ran every criterion in the graph: another session's checks,
+        # with their cost and side effects, and then exited 1 on that
+        # session's open goal without a word. A live agent took the silent 1
+        # for its own failure, adopted the stranger's criterion and dropped it.
+        mine = {c["id"] for c in all_criteria(conn)
+                if coord.owned_here(conn, c["id"])}
+        targets = [args.id] if args.id else sorted(mine)
         failures = []
         for cid in targets:
             try:
-                run_evidence(conn, cid)
+                r = run_evidence(conn, cid)
                 record_status(conn, cid)
+                tail = ((r["stdout"] or "").strip().splitlines() or [""])[-1]
+                # On stderr: stdout of `run` has always been empty, and
+                # callers chain it in front of commands whose output they parse.
+                print(f"{cid} {'passed' if r['ok'] else 'timed out' if r['timed_out'] else 'failed'}"
+                      + ("" if r["ok"] else f", exit {r['exit_code']}"
+                         + (f": {tail}" if tail else "")), file=sys.stderr)
             except Exception as exc:
                 # A single bad criterion (typo'd --expect key, missing
                 # evidence_cmd, ...) must not abort the whole run: every
@@ -964,7 +994,12 @@ def main(argv: list[str] | None = None) -> int:
             # contribute to a success verdict, so this outranks the
             # terminal_state check below.
             return 2
-        return 0 if terminal_state(conn, cfg) == "success" else 1
+        if not targets:
+            print("run: no criteria are owned by this session", file=sys.stderr)
+        # One criterion by name answers for that criterion. The bare form
+        # answers for this session's specification, as `check` does.
+        only = {args.id} if args.id else mine
+        return 0 if terminal_state(conn, cfg, only=only) == "success" else 1
 
     if args.cmd == "claim":
         r = coord.agent_start(conn, args.agent, args.scope, base_ref=args.base_ref,
@@ -1218,7 +1253,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
-        _print_human(conn, report)
+        _print_human(conn, report, only=None if args.cmd == "status" else {
+            c["id"] for c in all_criteria(conn)
+            if coord.owned_here(conn, c["id"])})
+        # Two live agents finished the work, read "not met yet" here, and went
+        # looking for what was wrong with a check that had simply not run
+        # since before the work.
+        if args.cmd in ("check", "status") and any(
+                v in ("open", "unproven") and (
+                    args.cmd == "status" or coord.owned_here(conn, k))
+                for k, v in report["statuses"].items()):
+            print("These are the last recorded results; nothing was run just "
+                  "now. `loopgraph run` runs the checks again.")
     # `status` is a report and always succeeds. Only `check` (and `run`)
     # carry the contract that exit 0 means the SPECIFICATION is met -- a
     # reporting command that exits 1 on a healthy empty project breaks

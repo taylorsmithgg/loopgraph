@@ -603,12 +603,37 @@ def session_key() -> str:
     nothing.
     """
     import os
-    # PI_SESSION_ID is what OMP exports to every tool subprocess. Without it
-    # the CLI an OMP agent runs has no identity, so the criteria it adds are
-    # unowned and the gate in that same session names them and enforces none.
     return (os.environ.get("LOOPGRAPH_SESSION")
             or os.environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID")
-            or os.environ.get("PI_SESSION_ID") or "")
+            or _omp_session() or "")
+
+
+def in_omp() -> bool:
+    """True inside an OMP tool subprocess. OMP exports OMPCODE to each one."""
+    import os
+    return bool(os.environ.get("OMPCODE"))
+
+
+def _omp_session() -> str:
+    """The OMP session a tool subprocess belongs to.
+
+    Without an identity the CLI an OMP agent runs stamps no owner, and the
+    gate in that same session enforces none of its criteria.
+
+    The session file comes first. OMP sets PI_SESSION_ID for a `bash` call,
+    but its Python kernel keeps whatever the OMP process inherited: measured
+    2026-11-12, a kernel reported the id of a session that had started OMP,
+    not its own, while PI_SESSION_FILE named the right transcript. A live
+    agent declared its criterion from that kernel, the gate took it for a
+    stranger's, asked twice more and ended the turn unverified. A subagent's
+    file carries no id in its name, so that case falls through to the
+    variable.
+    """
+    import os
+    import re
+    m = re.search(r"_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+                  r"\.jsonl$", os.environ.get("PI_SESSION_FILE", ""))
+    return m.group(1) if m else os.environ.get("PI_SESSION_ID", "")
 
 
 def current_turn(conn) -> str:
@@ -645,21 +670,49 @@ def begin_turn(conn, turn_id: str) -> int:
         return n
     meta_set(conn, "turn:" + sk, turn_id)
     meta_set(conn, "turn_n:" + sk, str(n + 1))
+    # The prompt hands this prefix to the agent. Whoever declares an id under
+    # it is this session in this turn, whatever its environment claims.
+    meta_set(conn, "prefix:" + id_prefix(conn), json.dumps([sk, turn_id]))
     meta_set(conn, _slot(conn, "goal_pending"), "")
     meta_set(conn, _slot(conn, "spec_blocks"), "0")
     meta_set(conn, _slot(conn, "consecutive_blocks"), "0")
     return n + 1
 
 
-def id_prefix(conn) -> str:
-    """`T3-` in the third turn of a session, empty in the first.
+PREFIX_HEX = 12
 
-    Criterion ids are unique per graph, and every prompt suggests `C1`. The
-    prefix keeps the second request of a session from colliding with the
-    first one's criteria, which stay on record.
+
+def id_prefix(conn) -> str:
+    """A prefix that makes `C1` this turn's own, or empty with no turn.
+
+    Criterion ids are unique per graph, a graph is one repository, and every
+    prompt suggests `C1`. A counter per session (`T2-`) still collided: two
+    sessions in one repository both start at turn one, and a `C1` left by an
+    earlier session made the first declaration of a new one fail. So the
+    prefix is twelve hex digits of the session and turn. Six were not enough:
+    at the 846 turns a month measured here, the chance that two turns in one
+    graph share a 24-bit prefix is about 2% a month. It is a function of
+    those two alone, which is what lets the prompt hook, the Stop hook and the
+    CLI name the same id without talking to each other.
     """
-    n = turn_ordinal(conn)
-    return f"T{n}-" if n > 1 else ""
+    sk, turn = session_key(), current_turn(conn)
+    if not sk or not turn:
+        return ""
+    import hashlib
+    return hashlib.sha256(f"{sk}:{turn}".encode()).hexdigest()[:PREFIX_HEX] + "-"
+
+
+def prefix_owner(conn, node_id: str) -> tuple[str, str] | None:
+    """(session, turn) that was handed the prefix of `node_id`, if any."""
+    head, sep, _ = node_id.partition("-")
+    if not sep or len(head) != PREFIX_HEX:
+        return None
+    raw = meta_get(conn, "prefix:" + head + "-", "")
+    try:
+        sk, turn = json.loads(raw) if raw else (None, None)
+    except (ValueError, TypeError):
+        return None
+    return (sk, turn) if sk and turn else None
 
 
 def _slot(conn, name: str) -> str:

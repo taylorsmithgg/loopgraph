@@ -143,8 +143,8 @@ declaring a goal mid-work while the other two sat held open on criteria they
 had never heard of.
 
 So a goal belongs to whoever stated it. `add` stamps the authoring session
-(`CLAUDE_CODE_BRIDGE_SESSION_ID`, or `PI_SESSION_ID` under OMP; override
-`LOOPGRAPH_SESSION`):
+(`CLAUDE_CODE_BRIDGE_SESSION_ID`; under OMP the id in the name of
+`PI_SESSION_FILE`, then `PI_SESSION_ID`; override `LOOPGRAPH_SESSION`):
 
 | criterion | binds |
 |---|---|
@@ -189,9 +189,14 @@ narrows to the turn:
 A prompt under 40 characters opens no turn. "not done" and "continue" keep the
 criteria of the request they answer.
 
-Criterion ids are unique per graph and every prompt suggests `C1`. From the
-second turn of a session the prompt suggests `T2-C1`, and `add` says so when an
-id is taken.
+Criterion ids are unique per graph, a graph is one repository, and every
+prompt suggests `C1`. Two sessions in one repository would both declare it, and
+a `C1` from an earlier session would make the first declaration of a new one
+fail. So in a harness that reports turns the prompt suggests `3fa9c1d07e2b-C1`: twelve
+hex digits of the session and turn. `add` names that id when a bare one is
+taken. The prefix also says who declares: a criterion added under it belongs
+to the session and turn it was handed to, whatever the environment of the
+process that ran `add` claims.
 
 ### A stop hook with a deadline
 

@@ -43,8 +43,9 @@ If this request has no checkable end-state - a question, a lookup, a
 judgement call - say so now and carry on:
   loopgraph noop --reason "<why>"
 
-The Stop hook re-runs every check and will not let the turn end while one
-fails, which is what makes the session drive to done instead of stopping at
+`loopgraph run` runs your checks again; `check` and `status` only read the
+last result. The Stop hook re-runs every check and will not let the turn end
+while one fails, which is what makes the session drive to done instead of stopping at
 the first plausible resting point. `loopgraph drop <id>` withdraws a
 criterion that turns out to misread the request."""
 

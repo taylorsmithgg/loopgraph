@@ -300,16 +300,45 @@ def test_an_open_criterion_from_an_earlier_turn_is_named_not_enforced(turns):
     assert "C1 (from an earlier turn of this session" in out["systemMessage"]
 
 
+def _suggested(text):
+    import re
+    return re.search(r"loopgraph add (\S+C1) ", text).group(1)
+
+
 def test_the_second_turn_is_told_an_id_that_is_free(turns):
-    turns.submit_turn(GOAL, "u1")
-    _mine(turns, "C1", "true")
+    first = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    _mine(turns, first, "true")
     out = turns.submit_turn(SECOND, "u2")
-    assert "loopgraph add T2-C1 " in out["hookSpecificOutput"]["additionalContext"]
-    # Turn one's C1 is met and on record. It must not count as this turn's
-    # declaration, or the second request of a session is never asked.
+    second = _suggested(out["hookSpecificOutput"]["additionalContext"])
+    assert second != first
+    # Turn one's criterion is met and on record. It must not count as this
+    # turn's declaration, or the second request of a session is never asked.
     demand = turns.stop(stop_hook_active=False, turn_mutated=True)
     assert demand["decision"] == "block"
-    assert "add T2-C1" in demand["reason"]
+    assert f"add {second}" in demand["reason"]
+
+
+def test_two_sessions_in_one_repository_are_told_different_ids(turns, monkeypatch):
+    """Ids are unique per graph. Both sessions are in their first turn, and a
+    per-session counter gave both of them `C1`."""
+    mine = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-B")
+    theirs = _suggested(turns.submit_turn(SECOND, "u1")["hookSpecificOutput"]["additionalContext"])
+    assert mine != theirs
+    _mine(turns, theirs, "false")                     # B declares; no collision
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-under-test")
+    _mine(turns, mine, "true")                        # A declares its own
+    assert "decision" not in turns.stop(stop_hook_active=False)   # B's open one is not A's
+
+
+def test_a_criterion_left_by_an_old_session_does_not_take_the_suggested_id(turns):
+    """31 graphs on this machine hold a `C1` from August. The first prompt of
+    a new session in one of them suggested `C1`, and `add` refused it."""
+    add_criterion(turns.conn(), "C1", "left behind", "false", {})
+    suggested = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    assert suggested != "C1"
+    _mine(turns, suggested, "true")
+    assert "decision" not in turns.stop(stop_hook_active=False)
 
 
 def test_a_repeated_announcement_of_one_prompt_is_one_turn(turns):
@@ -351,3 +380,34 @@ def test_a_quiet_turn_is_still_held_to_criteria_it_declared(turns):
     turns.submit_turn(GOAL, "u1")
     _mine(turns, "C1", "false")
     assert turns.stop(stop_hook_active=False, turn_mutated=False)["decision"] == "block"
+
+
+def test_the_handed_out_id_says_who_declares_whatever_the_environment_claims(turns, monkeypatch):
+    """The prompt hands one prefix to one session and turn. A CLI call from a
+    process with a stale identity still declares for that session."""
+    from loopgraph.cli import main
+    suggested = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "a-stale-identity")
+    assert main(["--db", turns.path, "add", suggested, "--statement", "s",
+                 "--cmd", "false", "--goal", "--no-audit"]) == 0
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-under-test")
+    flags = coord.node_flags(turns.conn(), suggested)
+    assert (flags["session"], flags["turn"]) == ("session-under-test", "u1")
+    assert turns.stop(stop_hook_active=False)["decision"] == "block"
+
+
+def test_run_without_an_id_runs_only_what_this_session_answers_for(turns, monkeypatch, capsys, tmp_path):
+    """It ran every criterion in the graph and exited 1, silently, on another
+    session's open goal. A live agent took that for its own failure, adopted
+    the stranger's criterion and then dropped it."""
+    from loopgraph.cli import main
+    theirs = tmp_path / "their-check-ran"
+    conn = turns.conn()
+    add_criterion(conn, "THEIRS", "their goal", f"touch {theirs}; false", {})
+    coord.set_node_flags(conn, "THEIRS", session="session-A")
+    suggested = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    _mine(turns, suggested, "true")
+    capsys.readouterr()
+    assert main(["--db", turns.path, "run"]) == 0          # mine passed; theirs is theirs
+    assert not theirs.exists()                             # and was not even run
+    assert f"{suggested} passed" in capsys.readouterr().err

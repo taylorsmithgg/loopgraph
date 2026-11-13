@@ -73,7 +73,11 @@ const PROMPT_TIMEOUT_MS = 10_000;
  * no time to run, and the agent runs those itself with `loopgraph run <id>`.
  */
 const STOP_TIMEOUT_MS = Number(process.env.LOOPGRAPH_OMP_STOP_MS) || 27_000;
-const STOP_BUDGET_S = Number(process.env.LOOPGRAPH_GATE_BUDGET_S) || 20;
+const STOP_BUDGET_S = Number(process.env.LOOPGRAPH_GATE_BUDGET_S) || 16;
+/** One fingerprint of the working tree may take this long. Past it the answer is "unknown". */
+const SNAPSHOT_MS = Number(process.env.LOOPGRAPH_OMP_SNAPSHOT_MS) || 4_000;
+/** A stop waits this long for the looks in flight, then assumes a change. */
+const SETTLE_MS = Number(process.env.LOOPGRAPH_OMP_SETTLE_MS) || 6_000;
 
 /** Paths the harness treats as a scratchpad. Work there is not work. */
 const SCRATCH = /^(\/private)?\/tmp\/|^\/var\/folders\//;
@@ -104,10 +108,12 @@ type Turn = {
   mutated: boolean;
   /** When the newest change of the turn landed. A pass older than this proves nothing. */
   lastMutationAt: string | null;
-  /** Fingerprint of the working tree at the last look. Null outside a repository. */
-  snap: string | null;
-  /** The looks still in flight. A stop waits for them. */
-  looking: Promise<void>;
+  /** The working tree at the last look: a fingerprint, no repository, or null for unknown. */
+  snap: Snap;
+  /** The one look in flight, if any. */
+  looking: Promise<void> | null;
+  /** A tool call ended while a look was in flight. One more look follows it. */
+  lookAgain: boolean;
   /** True from this gate's first `continue` until a stop passes. */
   continuing: boolean;
   /** False once a stop passed. The next prompt event is then a new turn. */
@@ -199,26 +205,38 @@ function mutates(name: string, input: Rec): boolean {
   return paths.some((path) => path && !SCRATCH.test(path) && !/^[a-z][a-z0-9+.-]+:\/\//.test(path));
 }
 
-function git(cwd: string, args: string[]): Promise<string | null> {
-  const { promise, resolve } = Promise.withResolvers<string | null>();
-  execFile("git", ["-C", cwd, ...args], { timeout: 5000, maxBuffer: 256 * 1024 * 1024 }, (error, stdout) =>
-    resolve(error ? null : stdout),
-  );
+const NOT_A_REPOSITORY = Symbol("not a repository");
+/** A fingerprint, a definite "no repository here", or null: git gave no answer. */
+type Snap = string | typeof NOT_A_REPOSITORY | null;
+const REFUSED = Symbol("git exited non-zero");
+
+/** stdout, REFUSED when git ran and said no, null when it did not finish. */
+function git(cwd: string, args: string[]): Promise<string | typeof REFUSED | null> {
+  const { promise, resolve } = Promise.withResolvers<string | typeof REFUSED | null>();
+  execFile("git", ["-C", cwd, ...args], { timeout: SNAPSHOT_MS, maxBuffer: 256 * 1024 * 1024 }, (error, stdout) => {
+    if (!error) return resolve(stdout);
+    // An exit code is an answer. A kill, a timeout or a spawn failure is not.
+    const answered = typeof (error as { code?: unknown }).code === "number" && !error.killed;
+    resolve(answered ? REFUSED : null);
+  });
   return promise;
 }
 
 /**
  * A fingerprint of the working tree: the commit, the tracked changes and the
- * untracked files. Null where git cannot answer. It is compared, never read.
+ * untracked files. It is compared, never read. "No repository" is said only
+ * when git itself says so: a git that is merely slow is "unknown", and
+ * unknown must never read as "nothing here to watch".
  */
-async function snapshot(cwd: string): Promise<string | null> {
+async function fingerprint(cwd: string): Promise<Snap> {
   const head = await git(cwd, ["rev-parse", "--show-toplevel", "HEAD"]);
+  if (head === REFUSED) return NOT_A_REPOSITORY;
   if (head === null) return null;
   const [diff, untracked] = await Promise.all([
     git(cwd, ["diff", "HEAD", "--no-ext-diff", "--binary"]),
     git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]),
   ]);
-  if (diff === null || untracked === null) return null;
+  if (typeof diff !== "string" || typeof untracked !== "string") return null;
   const hash = createHash("sha1").update(head).update("\0").update(diff);
   const root = head.split("\n")[0];
   for (const file of untracked.split("\0")) {
@@ -234,20 +252,61 @@ async function snapshot(cwd: string): Promise<string | null> {
   return hash.digest("hex");
 }
 
-/** Look at the tree again. A difference since the last look is a change, timed at this call. */
+function after(ms: number): Promise<null> {
+  const { promise, resolve } = Promise.withResolvers<null>();
+  setTimeout(() => resolve(null), ms).unref?.();
+  return promise;
+}
+
+function snapshot(cwd: string): Promise<Snap> {
+  return Promise.race([fingerprint(cwd), after(SNAPSHOT_MS)]);
+}
+
+/** The turn changed something, no later than `at`. */
+function changed(turn: Turn, at: string): void {
+  turn.mutated = true;
+  if (turn.lastMutationAt === null || at > turn.lastMutationAt) turn.lastMutationAt = at;
+}
+
+/**
+ * Look at the tree again. At most one look runs and at most one waits, however
+ * many tool calls end: a queue of them would outlast the 30 s a stop handler
+ * has, and a stop that times out ends the turn unjudged. A difference is a
+ * change no later than the moment this look began. So is any look with no
+ * answer, and any look from a baseline that was never established: unknown is
+ * not "unchanged". Only a definite "no repository" leaves it to the commands.
+ */
 function look(turn: Turn, cwd: string): void {
-  const at = new Date().toISOString();
-  turn.looking = turn.looking
-    .then(async () => {
-      const now = await snapshot(cwd);
-      if (now === null) return;
-      if (turn.snap !== null && now !== turn.snap) {
-        turn.mutated = true;
-        if (turn.lastMutationAt === null || at > turn.lastMutationAt) turn.lastMutationAt = at;
-      }
-      turn.snap = now;
+  if (turn.snap === NOT_A_REPOSITORY) return;
+  if (turn.looking !== null) {
+    turn.lookAgain = true;
+    return;
+  }
+  const began = new Date().toISOString();
+  turn.looking = snapshot(cwd)
+    .then((now) => {
+      if (typeof now !== "string" || typeof turn.snap !== "string" || now !== turn.snap) changed(turn, began);
+      if (typeof now === "string") turn.snap = now;
     })
-    .catch(() => undefined);
+    .catch(() => changed(turn, began))
+    .finally(() => {
+      turn.looking = null;
+      if (turn.lookAgain) {
+        turn.lookAgain = false;
+        look(turn, cwd);
+      }
+    });
+}
+
+/** Wait for the looks in flight, but not past `ms`. False when they did not finish. */
+async function settled(turn: Turn, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (turn.looking !== null) {
+    const left = deadline - Date.now();
+    if (left <= 0) return false;
+    await Promise.race([turn.looking, after(left)]);
+  }
+  return true;
 }
 
 function record(row: Rec): void {
@@ -385,7 +444,8 @@ export default function (pi: API): void {
         mutated: false,
         lastMutationAt: null,
         snap: null,
-        looking: Promise.resolve(),
+        looking: null,
+        lookAgain: false,
         continuing: false,
         open: true,
       };
@@ -444,7 +504,9 @@ export default function (pi: API): void {
     if (id === undefined || id !== parent || !turn) return undefined;
     const started = Date.now();
     look(turn, cwdOf(ctx));
-    await turn.looking;
+    // Looks that do not finish in time leave the question open, and an open
+    // question is answered "changed": the turn is asked, not waved through.
+    if (!(await settled(turn, SETTLE_MS))) changed(turn, new Date().toISOString());
     const { out, error } = await runHook(
       "loop_gate.py",
       {
@@ -455,7 +517,8 @@ export default function (pi: API): void {
         last_mutation_at: turn.lastMutationAt,
       },
       id,
-      STOP_TIMEOUT_MS,
+      // What is left of the handler's time, not a fresh allowance.
+      Math.max(1_000, STOP_TIMEOUT_MS - (Date.now() - started)),
       { LOOPGRAPH_GATE_BUDGET_S: String(STOP_BUDGET_S) },
       signalOf(ctx),
     );

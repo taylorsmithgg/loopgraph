@@ -150,7 +150,10 @@ def _pinned_corpus():
     if os.path.exists(path):
         return memory.open_memory(path), len(rows), ids
 
-    building = path + ".building"
+    # One file per builder. Two suite runs at once shared one `.building`
+    # path, and each wrote into the other's database: a disk I/O error in one
+    # run, and in another a cache of zero memories.
+    building = f"{path}.building.{os.getpid()}"
     if os.path.exists(building):
         os.remove(building)
     conn = memory.open_memory(building)

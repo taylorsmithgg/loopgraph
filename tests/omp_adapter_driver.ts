@@ -17,6 +17,8 @@ const ctxFor = (session: string, abortMs?: number) => ({
   // The host aborts a handler it stops waiting for.
   signal: abortMs === undefined ? undefined : AbortSignal.timeout(abortMs),
 });
+/** The main session. Steps that name another session play a subagent. */
+const MAIN = process.env.DRIVER_SESSION ?? "omp-main";
 type Step = { event: string; payload?: Rec; session?: string; abortMs?: number };
 for (const step of JSON.parse(process.argv[2]) as Step[]) {
   let result: unknown;
@@ -25,14 +27,15 @@ for (const step of JSON.parse(process.argv[2]) as Step[]) {
     const argv = step.payload?.argv as string[];
     const run = spawnSync(argv[0], argv.slice(1), {
       cwd: process.env.DRIVER_CWD,
-      env: { ...process.env, PI_SESSION_ID: step.session ?? "omp-main" },
+      env: { ...process.env, PI_SESSION_ID: step.session ?? MAIN, ...((step.payload?.env as Rec) ?? {}) },
       encoding: "utf8",
     });
-    console.log(JSON.stringify({ event: "exec", result: { status: run.status, stderr: run.stderr.slice(-400) } }));
+    const stdout = step.payload?.capture ? run.stdout.slice(-2000) : undefined;
+    console.log(JSON.stringify({ event: "exec", result: { status: run.status, stderr: run.stderr.slice(-400), stdout } }));
     continue;
   }
   for (const handler of handlers.get(step.event) ?? []) {
-    result = (await handler(step.payload ?? {}, ctxFor(step.session ?? "omp-main", step.abortMs))) ?? result;
+    result = (await handler(step.payload ?? {}, ctxFor(step.session ?? MAIN, step.abortMs))) ?? result;
   }
   console.log(JSON.stringify({ event: step.event, result: result ?? null }));
 }
