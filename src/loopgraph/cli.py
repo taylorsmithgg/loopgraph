@@ -408,6 +408,65 @@ def _mem(args) -> int:
               "  mem retain \"<the fact>\" --kind world --tags harvested")
         return 0
 
+    if args.mem_cmd in ("export", "review", "verdict"):
+        from . import export
+        found = export.collect(args.corpus, export.project_folders()
+                               if args.all_projects else [])
+        if args.mem_cmd == "verdict":
+            keys = args.key or sys.stdin.read().split()
+            by_key = {m.key: m for m in found}
+            unknown = [k for k in keys if k not in by_key]
+            if unknown or not keys:
+                print(f"mem verdict: no memory has the key "
+                      f"{', '.join(unknown) or '(none given)'}. Nothing was "
+                      "recorded. List the keys with: mem review",
+                      file=sys.stderr)
+                return 2
+            export.record_verdicts(args.verdict, [by_key[k] for k in keys])
+            print(f"Recorded {args.verdict} for {len(keys)} memories.")
+            return 0
+        audience = args.audience if args.mem_cmd == "export" else "private"
+        try:
+            kept, left_out = export.triage(conn, found, audience)
+            if args.mem_cmd == "review":
+                waiting = left_out.get("not reviewed", [])
+                shown = waiting[:args.limit]
+                if args.json:
+                    print(json.dumps([{"key": m.key, "id": m.id,
+                                       "created": m.created, "text": m.body}
+                                      for m in shown], indent=2))
+                    return 0
+                for m in shown:
+                    print(f"{m.key}  {m.id}  ({m.created})\n"
+                          f"  {' '.join(m.body.split())[:400]}")
+                print(f"\n{len(waiting)} memories wait for a verdict.")
+                if waiting:
+                    print("Record one with: mem verdict keep|drop <key>...")
+                return 0
+            result = None
+            if not args.dry_run:
+                result = export.write(args.out, export.render(
+                    conn, kept, {m.id for m in found}))
+        except ValueError as exc:
+            print(f"mem {args.mem_cmd}: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps({"kept": [m.id for m in kept], "left_out": {
+                r: [m.id for m in ms] for r, ms in left_out.items()},
+                "result": result}, indent=2))
+            return 0
+        print(f"Read {len(found)} memories. {len(kept)} get a page.")
+        for reason, ms in sorted(left_out.items(), key=lambda kv: -len(kv[1])):
+            print(f"  left out, {reason}: {len(ms)}")
+        if result is None:
+            print("Dry run: nothing was written.")
+        else:
+            print(f"Wrote {result['written']} new or changed files to "
+                  f"{args.out} and removed {result['removed']} old ones.")
+        if left_out.get("not reviewed"):
+            print("Read the ones nobody has reviewed with: mem review")
+        return 0
+
     if args.mem_cmd == "import":
         got = memory.import_markdown(conn, args.directory)
         print(f"Imported {got['imported']} memories from {args.directory}, "
@@ -514,6 +573,24 @@ def main(argv: list[str] | None = None) -> int:
     me_hv.add_argument("--json", action="store_true")
     me_sub.add_parser("stats")
     me_sub.add_parser("reindex")
+    me_ex = me_sub.add_parser("export", help="write a readable knowledge base")
+    me_ex.add_argument("out", help="a new folder, or an earlier export")
+    me_ex.add_argument("--audience", default="private",
+                       choices=("private", "shared"),
+                       help="shared also leaves out whatever names a client, "
+                            "a host or a person")
+    me_ex.add_argument("--dry-run", action="store_true")
+    me_ex.add_argument("--json", action="store_true",
+                       help="name every memory and why it was left out")
+    me_rv = me_sub.add_parser("review", help="list memories with no verdict")
+    me_rv.add_argument("--limit", type=int, default=50)
+    me_rv.add_argument("--json", action="store_true")
+    me_vd = me_sub.add_parser("verdict", help="say whether one gets a page")
+    me_vd.add_argument("verdict", choices=("keep", "drop"))
+    me_vd.add_argument("key", nargs="*", help="omit to read keys from stdin")
+    for q in (me_ex, me_rv, me_vd):
+        q.add_argument("--all-projects", action="store_true",
+                       help="include the per-project memory folders")
     me_sub.add_parser("doctor")
     me_rf = me_sub.add_parser("reflect")
     me_rf.add_argument("--min-cluster", type=int, default=3)

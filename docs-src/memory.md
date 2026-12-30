@@ -92,6 +92,32 @@ absolute score floor is a function of corpus size, so a floor tuned against 75
 memories silences a store with five — which is exactly when a new install gets
 judged.
 
+## Export to a knowledge base
+
+`mem export <folder>` writes one Markdown page per memory, one page per topic
+and an index. The links are plain relative links, so any viewer follows them.
+
+Not every memory gets a page. The export leaves out a memory that holds a
+credential, one that a newer memory replaced, and an exact copy. It also leaves
+out a memory that nobody has reviewed. The report counts each group, and
+`--json` names every memory in it.
+
+You decide what is relevant, once per memory:
+
+```console
+$ mem review --limit 20
+$ mem verdict keep 3f1c0a9be2d47781
+$ mem verdict drop 90ab12cd34ef5678
+```
+
+A verdict belongs to the text. When a memory changes, `mem review` lists it
+again. Run the export again on the same folder to update it. It removes only
+pages that an earlier export wrote.
+
+`--all-projects` adds the memory folders of single projects. `--audience shared`
+also leaves out everything that names a client, a host or a person, and it
+refuses to run until you have a list of [your own terms](#your-own-terms).
+
 ## Recall scope
 
 One store is reachable from every harness on the machine, and those harnesses

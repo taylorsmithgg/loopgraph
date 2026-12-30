@@ -110,6 +110,9 @@ mem retain "<the fact>" --kind world|experience|model   # save something
 mem recall "<a few words>"                # search; exit 1 when nothing matches
 mem forget <name>                         # delete the file and the search entry
 mem reindex                               # rebuild the search index from the files
+mem review                                # memories that wait for a keep or drop
+mem verdict keep|drop <key>...            # say whether one gets a page
+mem export <folder>                       # write the knowledge base
 loopgraph security                        # what is waiting to be reviewed
 loopgraph security --clear                # mark everything listed as reviewed
 loopgraph security --prune                # drop notes about forgotten memories
