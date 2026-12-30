@@ -10,7 +10,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-from . import coord, memory
+from . import coord, export, memory
 from .db import meta_get, open_db
 from .evidence import run_evidence
 from .graph import add_criterion, all_criteria, drop_criterion, link
@@ -234,8 +234,16 @@ def _mem(args) -> int:
         # MEMORY.md is invisible to the next session, which loads the corpus
         # and not this database.
         if not args.no_file:
-            memory.write_markdown(args.corpus, mid, text, args.kind,
-                                  tags=tags, source=args.source)
+            page = export._read(memory.write_markdown(
+                args.corpus, mid, text, args.kind,
+                tags=tags, source=args.source), True)
+            # The writer knows what it wrote. A reviewer has to read it again.
+            if args.about:
+                export.record_verdicts(args.about, [page])
+            else:
+                print("No export has this memory yet. Say what it is about: "
+                      f"mem verdict {'|'.join(export.VERDICTS)} {page.key}",
+                      file=sys.stderr)
         # A corrected belief is the one thing worth interrupting other
         # sessions for: five run at once here, and until this existed they
         # would keep acting on the superseded version until someone re-read
@@ -390,7 +398,8 @@ def _mem(args) -> int:
             for m in g["members"]:
                 print(f"    - {m}")
             print("    If there is a lesson here, write it down:")
-            print('       mem retain "<what this means>" --kind model\n')
+            print('       mem retain "<what this means>" --kind model '
+                  '--about <section>\n')
         return 0
 
     if args.mem_cmd == "reindex":
@@ -423,11 +432,11 @@ def _mem(args) -> int:
             print(f"  {c['text'][:160]}")
         print("\nNone of this is saved yet. Pick the ones worth keeping and "
               "write each one down:\n"
-              "  mem retain \"<the fact>\" --kind world --tags harvested")
+              "  mem retain \"<the fact>\" --kind world --tags harvested "
+              "--about <section>")
         return 0
 
     if args.mem_cmd in ("export", "review", "verdict"):
-        from . import export
         found = export.collect(args.corpus, export.project_folders()
                                if args.all_projects else [])
         if args.mem_cmd == "verdict":
@@ -443,7 +452,9 @@ def _mem(args) -> int:
             export.record_verdicts(args.verdict, [by_key[k] for k in keys])
             print(f"Recorded {args.verdict} for {len(keys)} memories.")
             return 0
-        audience = args.audience if args.mem_cmd == "export" else "private"
+        audience = "private"
+        if args.mem_cmd == "export":
+            audience = args.audience or export.audience_of(args.out)
         try:
             kept, left_out = export.triage(conn, found, audience)
             if args.mem_cmd == "review":
@@ -459,12 +470,13 @@ def _mem(args) -> int:
                           f"  {' '.join(m.body.split())[:400]}")
                 print(f"\n{len(waiting)} memories wait for a verdict.")
                 if waiting:
-                    print("Record one with: mem verdict keep|drop <key>...")
+                    print("Record one with: mem verdict "
+                          f"{'|'.join(export.VERDICTS)} <key>...")
                 return 0
             result = None
             if not args.dry_run:
                 result = export.write(args.out, export.render(
-                    conn, kept, {m.id for m in found}))
+                    conn, kept, {m.id for m in found}, audience), audience)
         except ValueError as exc:
             print(f"mem {args.mem_cmd}: {exc}", file=sys.stderr)
             return 2
@@ -473,7 +485,8 @@ def _mem(args) -> int:
                 r: [m.id for m in ms] for r, ms in left_out.items()},
                 "result": result}, indent=2))
             return 0
-        print(f"Read {len(found)} memories. {len(kept)} get a page.")
+        print(f"Read {len(found)} memories. {len(kept)} get a page in this "
+              f"{audience} export.")
         for reason, ms in sorted(left_out.items(), key=lambda kv: -len(kv[1])):
             print(f"  left out, {reason}: {len(ms)}")
         if result is None:
@@ -564,6 +577,10 @@ def main(argv: list[str] | None = None) -> int:
     me_r.add_argument("--tags", default="")
     me_r.add_argument("--source", default="")
     me_r.add_argument("--supersedes", default="")
+    me_r.add_argument("--about", choices=export.VERDICTS,
+                      help="the section of the knowledge base that gets it, or "
+                           "drop for no page; machine, access, preference, "
+                           "client and personal stay out of a shared export")
     me_r.add_argument("--no-file", action="store_true",
                       help="index only, do not write to the corpus")
     me_c = me_sub.add_parser("recall")
@@ -593,18 +610,19 @@ def main(argv: list[str] | None = None) -> int:
     me_sub.add_parser("reindex")
     me_ex = me_sub.add_parser("export", help="write a readable knowledge base")
     me_ex.add_argument("out", help="a new folder, or an earlier export")
-    me_ex.add_argument("--audience", default="private",
-                       choices=("private", "shared"),
-                       help="shared also leaves out whatever names a client, "
-                            "a host or a person")
+    me_ex.add_argument("--audience", choices=("private", "shared"),
+                       help="shared has only decisions, projects and lessons, "
+                            "and hides the names of clients, hosts and "
+                            "accounts; default: the one the folder has, else "
+                            "private")
     me_ex.add_argument("--dry-run", action="store_true")
     me_ex.add_argument("--json", action="store_true",
                        help="name every memory and why it was left out")
     me_rv = me_sub.add_parser("review", help="list memories with no verdict")
     me_rv.add_argument("--limit", type=int, default=50)
     me_rv.add_argument("--json", action="store_true")
-    me_vd = me_sub.add_parser("verdict", help="say whether one gets a page")
-    me_vd.add_argument("verdict", choices=("keep", "drop"))
+    me_vd = me_sub.add_parser("verdict", help="say what one is about, or drop it")
+    me_vd.add_argument("verdict", choices=export.VERDICTS)
     me_vd.add_argument("key", nargs="*", help="omit to read keys from stdin")
     for q in (me_ex, me_rv, me_vd):
         q.add_argument("--all-projects", action="store_true",

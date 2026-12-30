@@ -4,7 +4,8 @@
 
 - It moves `main` in this checkout forward to `main` on GitHub.
 - It adds memory files that no session put in the index.
-- It refreshes the pages in `~/loopgraph-kb`, if an export made that folder.
+- It refreshes the pages in `~/loopgraph-kb` and `~/loopgraph-shared`. It skips
+  a folder that no export made, and each folder keeps its audience.
 
 It does not touch a checkout that has uncommitted changes, is on another
 branch, or has commits that GitHub does not have in its history. If the new
@@ -13,7 +14,8 @@ macOS shows one notification.
 
 The job does not pick up an edit to a memory file that is already in the
 index. Use `mem retain --supersedes` to change a memory. A new memory gets a
-page only after `mem verdict keep`.
+page only when somebody says what it is about, with `mem retain --about` or
+`mem verdict`.
 
     sed -e "s|{{UV_DIR}}|$(dirname "$(command -v uv)")|g" \
         -e "s|{{LOOPGRAPH}}|$PWD|g" \

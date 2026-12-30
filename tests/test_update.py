@@ -110,8 +110,9 @@ def test_no_network_is_not_a_problem(world):
     assert world.head() == old and world.notes() == 0
 
 
-def test_only_an_existing_export_is_refreshed(world):
-    pages = world.home / "loopgraph-kb"
+@pytest.mark.parametrize("name", ["loopgraph-kb", "loopgraph-shared"])
+def test_only_an_existing_export_is_refreshed(world, name):
+    pages = world.home / name
     pages.mkdir()
     calls = world.home / "uv.log"
     calls.touch()
@@ -119,4 +120,5 @@ def test_only_an_existing_export_is_refreshed(world):
     assert "mem export" not in calls.read_text()
     (pages / ".loopgraph-export.json").write_text("{}")
     world.update()
-    assert "mem export" in calls.read_text()
+    assert calls.read_text().count("mem export") == 1
+    assert f"mem export {pages} --all-projects" in calls.read_text()

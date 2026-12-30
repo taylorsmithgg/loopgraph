@@ -102,21 +102,43 @@ credential, one that a newer memory replaced, and an exact copy. It also leaves
 out a memory that nobody has reviewed. The report counts each group, and
 `--json` names every memory in it.
 
-You decide what is relevant, once per memory:
+One memory store gives two layers. You say once what a memory is about, and
+that decides which layers get it:
+
+| Section | What it holds | `private` | `shared` |
+|---|---|---|---|
+| `machine` | How your computer and your tools work | yes | no |
+| `access` | Your accounts and permissions | yes | no |
+| `preference` | How you want work done | yes | no |
+| `client` | Facts about one client | yes | no |
+| `personal` | Personal and confidential facts | yes | no |
+| `decision` | What was decided, and why | yes | yes |
+| `project` | How your systems and projects work | yes | yes |
+| `lesson` | What anyone can use again | yes | yes |
 
 ```console
+$ mem retain "<the fact>" --about lesson
 $ mem review --limit 20
-$ mem verdict keep 3f1c0a9be2d47781
+$ mem verdict project 3f1c0a9be2d47781
 $ mem verdict drop 90ab12cd34ef5678
+$ mem export ~/my-kb
+$ mem export ~/team-kb --audience shared
 ```
+
+A shared page keeps the fact and hides the name. A client, an address, an
+account number or a tenant id becomes a label such as `[client]`. The export
+finds clients in the list of [your own terms](#your-own-terms), and it refuses
+to run until you have one. The export cannot find a person, or a client that is
+not in the list. Read the pages before you publish them.
+
+A folder keeps its audience. A second export to the same folder uses it again,
+and an export for the other audience is refused.
 
 A verdict belongs to the text. When a memory changes, `mem review` lists it
 again. Run the export again on the same folder to update it. It removes only
 pages that an earlier export wrote.
 
-`--all-projects` adds the memory folders of single projects. `--audience shared`
-also leaves out everything that names a client, a host or a person, and it
-refuses to run until you have a list of [your own terms](#your-own-terms).
+`--all-projects` adds the memory folders of single projects.
 
 ## Recall scope
 

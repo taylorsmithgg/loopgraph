@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+from urllib.parse import unquote
 
 import pytest
 
@@ -24,7 +26,7 @@ def store(tmp_path, monkeypatch):
         def __init__(self):
             self.conn, self.corpus = conn, corpus
 
-        def add(self, text, mid, verdict="keep", replaces=None, tags=()):
+        def add(self, text, mid, verdict="lesson", replaces=None, tags=()):
             if replaces:
                 supersede(conn, replaces, text, id=mid)
             else:
@@ -44,7 +46,21 @@ def store(tmp_path, monkeypatch):
             return "".join(open(os.path.join(d, f), encoding="utf-8").read()
                            for d, _, fs in os.walk(self.out) for f in fs)
 
+        def broken_links(self):
+            return [(f, link) for d, _, fs in os.walk(self.out)
+                    for f in fs if f.endswith(".md")
+                    for link in re.findall(r"\]\(([^)]+)\)",
+                                           open(os.path.join(d, f)).read())
+                    if not os.path.exists(os.path.join(d, unquote(link)))]
+
     return Store()
+
+
+@pytest.fixture
+def clients(tmp_path, monkeypatch):
+    conf = tmp_path / "s.toml"
+    conf.write_text('terms = ["acme", "globex"]\nterms_why = "a client"\n')
+    monkeypatch.setenv("LOOPGRAPH_SENSITIVE_CONFIG", str(conf))
 
 
 def test_each_reason_keeps_a_memory_out(store, capsys):
@@ -82,18 +98,60 @@ def test_shared_refuses_without_a_list_of_clients(store, capsys):
     assert not os.path.exists(store.out)
 
 
-def test_shared_finds_a_client_inside_a_slug(store, tmp_path, monkeypatch):
-    conf = tmp_path / "s.toml"
-    conf.write_text('terms = ["acme"]\n')
-    monkeypatch.setenv("LOOPGRAPH_SENSITIVE_CONFIG", str(conf))
-    store.add("nginx resolves a host once", "nginx")
+def test_shared_keeps_the_fact_and_hides_the_name(store, clients):
     store.add("the cutover needs two steps", "acme-cutover")
-    store.add("read [[acme-cutover]] before a cutover", "pointer")
-    store.add("tagged only", "tagged", tags=["acme_prod"])
+    store.add("read [[acme-cutover]] before the Acme cutover", "pointer")
+    for i in range(3):
+        store.add(f"tagged {i}", f"tagged{i}", tags=["acme_prod"])
     store.add("the host is 192.0.2.10", "host")
+    store.add("seen at acme, globex/Acme and in acme_prod", "several")
     assert store.run("export", store.out, "--audience", "shared") == 0
-    assert store.pages() == ["nginx.md"]
-    assert "acme" not in store.everything().lower()
+    text = store.everything()
+    assert not re.search("acme|globex|192.0.2.10", text, re.I)
+    assert "the host is [IP address]" in text
+    assert "seen at [client] and in [client]_prod" in text
+    assert ("read [the cutover needs two steps](client-cutover.md) before the "
+            "[client] cutover") in text
+    assert store.broken_links() == []
+
+
+def test_only_shared_sections_reach_a_shared_export(store, clients):
+    for section in export.SECTIONS:
+        store.add(f"a fact about {section}", section, verdict=section)
+    assert store.run("export", store.out, "--audience", "shared") == 0
+    assert store.pages() == ["decision.md", "lesson.md", "project.md"]
+
+
+def test_a_folder_keeps_its_audience(store, clients, tmp_path, capsys):
+    store.add("alpha", "alpha")
+    store.add("my sign-in", "sign-in", verdict="access")
+    assert store.run("export", store.out, "--audience", "shared") == 0
+    assert store.run("export", store.out) == 0
+    assert store.run("export", store.out, "--audience", "private") == 2
+    assert "holds a shared export" in capsys.readouterr().err
+    assert store.pages() == ["alpha.md"]
+    store.out = str(tmp_path / "mine")
+    assert store.run("export", store.out) == 0
+    assert store.run("export", store.out, "--audience", "shared") == 2
+    assert store.pages() == ["alpha.md", "sign-in.md"]
+
+
+def test_the_writer_can_say_what_a_memory_is_about(store, capsys):
+    assert store.run("retain", "a labelled fact", "--about", "lesson") == 0
+    assert "mem verdict" not in capsys.readouterr().err
+    assert store.run("retain", "a fact without a label") == 0
+    key = capsys.readouterr().err.split()[-1]
+    store.run("export", store.out)
+    assert len(store.pages()) == 1
+    assert store.run("verdict", "machine", key) == 0
+    store.run("export", store.out)
+    assert len(store.pages()) == 2
+
+
+def test_a_verdict_from_before_the_sections_asks_for_a_review(store, capsys):
+    store.add("alpha", "alpha", verdict="keep")
+    assert store.run("export", store.out, "--dry-run") == 0
+    assert "not reviewed: 1" in capsys.readouterr().out
 
 
 def test_links_resolve_or_become_text(store):
@@ -109,16 +167,11 @@ def test_links_resolve_or_become_text(store):
 
 
 def test_every_link_in_the_output_has_a_target(store):
-    import re
-    from urllib.parse import unquote
     for i in range(6):
         store.add(f"fact {i} about [the] cache", f"c{i}", tags=["cache layer/x"])
-    store.add("an odd one", "odd")
+    store.add("an odd one", "odd", verdict="machine")
     store.run("export", store.out)
-    for d, _, fs in os.walk(store.out):
-        for f in (f for f in fs if f.endswith(".md")):
-            for link in re.findall(r"\]\(([^)]+)\)", open(os.path.join(d, f)).read()):
-                assert os.path.exists(os.path.join(d, unquote(link))), (f, link)
+    assert store.broken_links() == []
 
 
 def test_a_title_keeps_what_follows_a_colon(store):
@@ -146,8 +199,8 @@ def test_an_untagged_memory_borrows_a_common_tag_from_its_name(store):
     store.add("part of a word is not a match", "daily-reportsx")
     store.run("export", store.out)
     assert sorted(os.listdir(os.path.join(store.out, "topics"))) == [
-        "daily-reports.md", "other.md"]
-    other = open(os.path.join(store.out, "topics", "other.md")).read()
+        "lesson-daily-reports.md", "lesson-other.md"]
+    other = open(os.path.join(store.out, "topics", "lesson-other.md")).read()
     assert other.count("\n- ") == 1 and "daily-reportsx" in other
 
 
@@ -180,7 +233,7 @@ def test_two_folders_can_use_one_name(store, tmp_path):
     other = tmp_path / "home/.claude/projects/p/memory"
     write_markdown(str(other), "alpha", "alpha from a project", "world")
     write_markdown(str(other), "copy", "alpha from the main corpus", "world")
-    export.record_verdicts("keep", export.collect(str(other)))
+    export.record_verdicts("lesson", export.collect(str(other)))
     assert store.run("export", store.out, "--all-projects") == 0
     assert store.pages() == ["alpha-2.md", "alpha.md"]
 
@@ -188,6 +241,6 @@ def test_two_folders_can_use_one_name(store, tmp_path):
 def test_a_verdict_for_an_unknown_key_records_nothing(store, capsys):
     store.add("alpha", "alpha", verdict=None)
     key = export.collect(store.corpus)[0].key
-    assert store.run("verdict", "keep", key, "feedfeedfeedfeed") == 2
+    assert store.run("verdict", "lesson", key, "feedfeedfeedfeed") == 2
     assert "Nothing was recorded" in capsys.readouterr().err
     assert export.load_verdicts() == {}

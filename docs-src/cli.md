@@ -106,13 +106,14 @@ loopgraph frontier <agent>                     # what a killed agent finished
 Memory and the security notes it collects have their own commands:
 
 ```
-mem retain "<the fact>" --kind world|experience|model   # save something
+mem retain "<the fact>" --about <section> # save it, and say who can read it
 mem recall "<a few words>"                # search; exit 1 when nothing matches
 mem forget <name>                         # delete the file and the search entry
 mem reindex                               # rebuild the search index from the files
-mem review                                # memories that wait for a keep or drop
-mem verdict keep|drop <key>...            # say whether one gets a page
-mem export <folder>                       # write the knowledge base
+mem review                                # memories that wait for a section
+mem verdict <section>|drop <key>...       # say what one is about, or drop it
+mem export <folder>                       # write your own knowledge base
+mem export <folder> --audience shared     # write the one for other people
 loopgraph security                        # what is waiting to be reviewed
 loopgraph security --clear                # mark everything listed as reviewed
 loopgraph security --prune                # drop notes about forgotten memories

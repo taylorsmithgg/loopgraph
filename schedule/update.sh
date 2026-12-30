@@ -11,7 +11,6 @@ set -u
 home=${LOOPGRAPH_HOME:-$(cd "$(dirname "$0")/.." && pwd)}
 # HTTPS, because a background job has no SSH agent and the repository is public.
 remote=${LOOPGRAPH_UPDATE_REMOTE:-https://github.com/taylorsmithgg/loopgraph.git}
-pages=${LOOPGRAPH_UPDATE_PAGES:-$HOME/loopgraph-kb}
 corpus=${LOOPGRAPH_MEMORY_CORPUS:-$HOME/.claude/projects/$(printf %s "$HOME" | tr / -)/memory}
 state=$HOME/.loopgraph/update.state
 export GIT_TERMINAL_PROMPT=0
@@ -56,10 +55,13 @@ update_code
 if [ -d "$corpus" ]; then
     lg mem import "$corpus" >/dev/null || problem="${problem:+$problem; }the memory import failed"
 fi
-# The marker says that an export made this folder. Never start one here.
-if [ -f "$pages/.loopgraph-export.json" ]; then
-    lg mem export "$pages" --all-projects >/dev/null || problem="${problem:+$problem; }the export failed"
-fi
+# The marker says that an export made this folder, and for whom. Never start
+# one here.
+for pages in "$HOME/loopgraph-kb" "$HOME/loopgraph-shared"; do
+    [ -f "$pages/.loopgraph-export.json" ] || continue
+    lg mem export "$pages" --all-projects >/dev/null ||
+        problem="${problem:+$problem; }the export to $pages failed"
+done
 
 # Tell a person once for each new problem, not every hour.
 before=$(sed -n 2p "$state" 2>/dev/null)

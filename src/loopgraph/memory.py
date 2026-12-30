@@ -157,6 +157,8 @@ IDENTITY_PATTERNS: list[tuple[str, str]] = [
     # region/account tail, which is the part that identifies an estate.
     (r"\barn:aws:[a-z0-9-]+:[a-z0-9-]*:[^\s:]+", "an AWS ARN"),
     (r"\b\d{12}\b", "an AWS account id"),
+    (r"(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b",
+     "a tenant or object id"),
     # git@ and noreply@ on a public forge are addresses of a service, not of
     # a person, and appear in every clone URL.
     (r"(?i)(?<![\w.+-])(?!git@|noreply@|no-reply@)[\w.+-]+@"
