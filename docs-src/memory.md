@@ -196,3 +196,24 @@ because a term added after a leak scare should not have to wait for one.
 A config that cannot be parsed prints to stderr and is skipped. It is never
 silently ignored — a redactor that quietly stops redacting looks exactly like
 one with nothing to redact.
+
+### Keep the names out of a public repository
+
+`tools/private_guard.py` reads the same file and refuses a commit or a push
+that carries a name from it. Here a config that cannot be parsed refuses the
+commit. A `[publish]` table takes the names that matter only there, such as
+your employer or a colleague. It does not change how a memory is labelled.
+
+```toml
+[publish]
+terms = ["initech", "pat lee"]
+
+[[publish.pattern]]
+regex = '\b10(?:\.\d{1,3}){3}\b'
+why = "an internal address"
+```
+
+In a clone of loopgraph, `git config core.hooksPath "$PWD/.githooks"` turns the
+check on. For another repository, copy `.githooks/` and
+`tools/private_guard.py` into it. The push hook reads every new object, so it
+also stops a commit made with `--no-verify`.

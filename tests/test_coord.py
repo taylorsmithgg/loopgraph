@@ -1,4 +1,5 @@
 import os
+import shutil
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -378,17 +379,20 @@ def test_project_comes_from_the_transcript_not_the_drifting_shell(monkeypatch):
     assert coord.project_root(drifted, None) == drifted
 
 
-def test_a_directory_name_containing_dashes_round_trips(tmp_path):
+def test_a_directory_name_containing_dashes_round_trips():
     """A dash in the slug is either a separator or a literal dash in a
     directory name, and only the filesystem knows which."""
     from loopgraph import coord
-    # The real case this exists for, using a real path on this machine.
-    real = "/Users/you/projects/acme/order-export-service"
-    if not os.path.isdir(real):
-        pytest.skip("needs that project checked out")
-    slug = "-" + real.lstrip("/").replace("/", "-")
-    tp = f"/Users/you/.claude/projects/{slug}/s.jsonl"
-    assert coord.project_from_transcript(tp) == real
+    # Not tmp_path: pytest puts dashes in the middle components of it.
+    base = f"/tmp/lg{os.getpid()}"
+    real = f"{base}/order-export-service"
+    os.makedirs(real, exist_ok=True)
+    try:
+        slug = "-" + real.lstrip("/").replace("/", "-")
+        tp = f"/Users/you/.claude/projects/{slug}/s.jsonl"
+        assert coord.project_from_transcript(tp) == real
+    finally:
+        shutil.rmtree(base)
 
 
 def test_a_dash_in_a_middle_component_falls_back_rather_than_guessing(tmp_path):

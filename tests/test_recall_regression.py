@@ -8,8 +8,11 @@ nobody re-runs decays into a claim.
 
 Floors, not exact values. A change that improves ranking should pass without
 anyone editing the test; only a regression fails. And it skips rather than
-fails when the corpus is not on this machine -- a guard that goes red for
-everyone who is not the author gets deleted, and then guards nothing.
+fails when the corpus or its questions are not on this machine -- a guard that
+goes red for everyone who is not the author gets deleted, and then guards
+nothing. The questions, the baseline date, the size and the floors are in
+~/.loopgraph/recall_eval.toml, because they describe one private corpus. The
+numbers in the comments are the author's.
 
 The measurement is taken against a fixed-size slice of the corpus, not the
 whole of it. Measured against the live corpus these floors decayed on their
@@ -33,6 +36,17 @@ from loopgraph import memory
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+
+def _holdout():
+    path = os.path.join(ROOT, "tools", "recall_eval_holdout.py")
+    spec = importlib.util.spec_from_file_location("holdout", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+HOLDOUT = _holdout().CONF
+
 # The corpus every measurement below runs against: every memory created on or
 # before the day the floors were recorded. One predicate, nothing else -- no
 # sampling and no separate union of the target memories, because on this
@@ -47,8 +61,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # growth from the selection instead of slowing it down. The set now changes
 # only when a memory inside it is forgotten, and then the size assert fails
 # loudly rather than the denominator changing in silence.
-BASELINE_DATE = "2026-08-17"
-PINNED_SIZE = 214
+BASELINE_DATE = HOLDOUT.get("baseline_date", "")
+PINNED_SIZE = HOLDOUT.get("pinned_size")
 
 # Measured 2026-08-17 with first-line weighting, a length penalty, and
 # mutual/degree-capped autolinking. Raise these when a change earns it; never
@@ -61,20 +75,14 @@ PINNED_SIZE = 214
 # was dilution rather than any ranking change that moved it. No margin under
 # the measured value: margin absorbs drift, and the date cut leaves none to
 # absorb, so a floor a point low would just hide the next real regression.
-FLOOR_AT5 = 16
-FLOOR_AT1 = 10
-CASE_COUNT = 20
-
-
-def _holdout():
-    path = os.path.join(ROOT, "tools", "recall_eval_holdout.py")
-    spec = importlib.util.spec_from_file_location("holdout", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+FLOOR_AT5 = HOLDOUT.get("floor_at5")
+FLOOR_AT1 = HOLDOUT.get("floor_at1")
+CASES = HOLDOUT["cases"]
 
 
 def _corpus_present() -> bool:
+    if not CASES:
+        return False
     try:
         conn = memory.open_memory()
         n = conn.execute(
@@ -86,7 +94,7 @@ def _corpus_present() -> bool:
 
 needs_corpus = pytest.mark.skipif(
     not _corpus_present(),
-    reason="needs this machine's memory corpus; nothing to measure without it")
+    reason="needs a memory corpus and its questions; nothing to measure without them")
 
 
 def _cache_key(rows: list[tuple]) -> str:
@@ -181,17 +189,16 @@ def _pinned_corpus():
 @pytest.fixture(scope="module")
 def pinned():
     if not _corpus_present():
-        pytest.skip("needs this machine's memory corpus")
+        pytest.skip("needs a memory corpus and its questions")
     return _pinned_corpus()
 
 
 def _score(conn, cases) -> tuple[int, int]:
     at1 = at5 = 0
-    for question, needle in cases:
+    for question, needles in cases:
         ids = [h["id"] for h in memory.recall(conn, question, k=5, scope="full")]
-        wanted = needle if isinstance(needle, tuple) else (needle,)
         pos = next((i for i, x in enumerate(ids, 1)
-                    if any(w in x.lower() for w in wanted)), None)
+                    if any(w in x.lower() for w in needles)), None)
         at1 += pos == 1
         at5 += bool(pos and pos <= 5)
     return at1, at5
@@ -204,7 +211,7 @@ def test_the_pinned_corpus_is_the_one_the_floors_were_measured_on(pinned):
 
     Exact equality, not a floor, and that is a decision with a cost: one
     `mem forget` of a pre-baseline memory reds this until someone updates
-    PINNED_SIZE and re-measures. A floor would let the corpus shrink quietly
+    pinned_size and re-measures. A floor would let the corpus shrink quietly
     instead, and a shrinking distractor pool makes every case easier, so the
     floors would keep passing while meaning less each time -- which is the
     drift this whole file was rewritten to stop. Rare event, loud failure,
@@ -214,15 +221,14 @@ def test_the_pinned_corpus_is_the_one_the_floors_were_measured_on(pinned):
     assert size == PINNED_SIZE, (
         f"the baseline corpus rebuilt to {size} memories, not {PINNED_SIZE}. "
         "A pre-baseline memory has been forgotten, so the floors below no "
-        f"longer compare with the recorded ones. Set PINNED_SIZE to {size}, "
+        f"longer compare with the recorded ones. Set pinned_size to {size}, "
         "re-measure both floors on the new corpus, and record the reading "
         "and the date next to them -- a smaller corpus is an easier task, so "
         "the new numbers are not comparable with the old and must not be "
         "copied across.")
     uncovered = []
-    for question, needle in _holdout().CASES:
-        wanted = needle if isinstance(needle, tuple) else (needle,)
-        if not any(w in i.lower() for i in ids for w in wanted):
+    for question, needles in CASES:
+        if not any(w in i.lower() for i in ids for w in needles):
             uncovered.append(question)
     assert uncovered == [], (
         "no memory in the baseline corpus answers these, so they measure "
@@ -231,17 +237,13 @@ def test_the_pinned_corpus_is_the_one_the_floors_were_measured_on(pinned):
 
 @needs_corpus
 def test_holdout_recall_has_not_regressed(pinned):
-    ho = _holdout()
-    assert len(ho.CASES) == CASE_COUNT, (
-        "the held-out set changed size; the floors above were measured "
-        "against 20 cases and no longer mean the same thing")
     conn, _, _ = pinned
-    at1, at5 = _score(conn, ho.CASES)
+    at1, at5 = _score(conn, CASES)
     # Both numbers in both messages. With one assert per floor the second
     # never speaks until the first passes, and @1 sat at 5 against a floor of
     # 10 for weeks behind an @5 failure that read as the whole story.
-    reading = f"@1 {at1}/{CASE_COUNT} (floor {FLOOR_AT1}), " \
-              f"@5 {at5}/{CASE_COUNT} (floor {FLOOR_AT5})"
+    reading = f"@1 {at1}/{len(CASES)} (floor {FLOOR_AT1}), " \
+              f"@5 {at5}/{len(CASES)} (floor {FLOOR_AT5})"
     assert at5 >= FLOOR_AT5, f"held-out recall@5 regressed: {reading}"
     assert at1 >= FLOOR_AT1, f"held-out recall@1 regressed: {reading}"
 
@@ -261,6 +263,6 @@ def test_safe_scope_still_returns_something_for_every_question(pinned):
     content, which is inherent to the content. Returning NOTHING at all would
     be a different failure, and is the one worth guarding."""
     conn, _, _ = pinned
-    empty = [q for q, _ in _holdout().CASES
+    empty = [q for q, _ in CASES
              if not memory.recall(conn, q, k=5, scope="safe")]
     assert empty == [], f"safe scope returned nothing for: {empty}"

@@ -14,9 +14,10 @@ common failures in that history, and all three fail loudly, immediately, and
 cost exactly one retry against a self-explanatory error. Intercepting 2.1% of
 all work to prevent that is a worse trade than the failure.
 
-One rule survives, at 0.0155%: a second copy of a server on a live host takes it down, and nothing in the command
-says so at the time. Expensive, silent, and irreversible -- which is the only
-shape that earns an interruption.
+One rule survived, at 0.0155%: a config test that starts a second copy of a
+server on a live host. Nothing in the command says that it takes the host
+down. Expensive, silent, and irreversible -- which is the only shape that
+earns an interruption.
 
 The knowledge is not in this file. It is in the memory corpus, it is recalled,
 and it is now correct about zsh rather than ugrep. This file is only the small
@@ -28,8 +29,16 @@ literal-substring-plus-trap-word version fired on `git status`, `python3
 script.py` and `uv run pytest` -- 4 false positives in 10 ordinary commands,
 while still attributing two of its four real hits to the wrong memory. A
 warning that fires on `git status` is wallpaper within a day, and wallpaper
-is the failure this whole file exists to prevent. So: a curated table, matched
-exactly, and nothing clever.
+is the failure this whole file exists to prevent. So: a curated table,
+matched exactly, and nothing clever.
+
+The table is yours, in ~/.loopgraph/traps.toml, because a rule worth a block
+names your own hosts and your own memories. No file means no traps.
+
+    [[trap]]
+    regex = '\\bmyserver\\s+--check-config\\b'
+    memory = "no-config-test-on-a-live-host"
+    note = "A second copy of the server takes a live host down."
 
 Measured, because it is not obvious: a PreToolUse hook that exits 0 has BOTH
 its stderr and its systemMessage discarded, and `ask` is auto-approved
@@ -41,9 +50,9 @@ import json
 import os
 import re
 import sys
+import tomllib
 
-# (compiled test, memory id, one-line reminder)
-# Keep this SHORT. Every entry is a claim that the warning is worth reading.
+# Keep the table SHORT. Every entry is a claim that the warning is worth reading.
 #
 # Entries must be PRE-EMPTABLE *and worth a block*. Both halves matter, and
 # both were learned by replaying 109,369 real historical commands through
@@ -63,8 +72,7 @@ import sys
 # error -- and `timeout` (194 hits) and the unquoted glob (456) are exactly
 # the same: they fail loudly, immediately, and cheaply. Keeping them was
 # inconsistency, not caution. What survives is the one failure that is
-# expensive and silent: a second copy of a server on a live host takes it down, and nothing about the command says
-# so at the time.
+# expensive and silent: nothing about the command says so at the time.
 #
 # The knowledge did not go anywhere -- it is in the corpus, it is recalled,
 # and it is now correct about zsh rather than ugrep. What is gone is the
@@ -73,12 +81,18 @@ import sys
 # sessions) but you meet it when a call fails, not before, so the entry would
 # have fired on every aws command to tell you what the error will already
 # say. That is how a table like this rots.
-TRAPS = [
-    (re.compile(r"\bmyserver\s+--check-config\b"),
-     "no-config-test-on-a-live-host",
-     "NEVER run a second copy of a server on a live host: it "
-     "takes the host down."),
-]
+def load_traps() -> list:
+    """(compiled test, memory id, one-line reminder) for each entry."""
+    path = os.environ.get("LOOPGRAPH_TRAPS_CONFIG") or os.path.expanduser(
+        "~/.loopgraph/traps.toml")
+    if not os.path.exists(path):
+        return []
+    with open(path, "rb") as fh:
+        return [(re.compile(t["regex"]), t["memory"], t["note"])
+                for t in tomllib.load(fh).get("trap", [])]
+
+
+TRAPS = load_traps()
 
 HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?.*?^\s*\1\s*$",
                      re.S | re.M)

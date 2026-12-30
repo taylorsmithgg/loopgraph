@@ -8,7 +8,7 @@ eight bespoke hooks, no history, no remote, and the only versioning was
 | hook | event | what it does |
 |---|---|---|
 | `consequence.py` | Stop | refuses to end a turn that changed shared config until the effect is stated |
-| `command_trap.py` | PreToolUse(Bash) | denies the one command whose failure is expensive and silent |
+| `command_trap.py` | PreToolUse(Bash) | denies the commands in `~/.loopgraph/traps.toml`: the few whose failure is expensive and silent |
 | `rubber_stamp.py` | UserPromptSubmit | a one-word approval means the last turn ended on a predictable gate |
 | `broadcast.py` | UserPromptSubmit | corrected beliefs reach other live sessions on their next prompt |
 | `trap_table_cost.py` | (guard) | replays history against the trap table; fails over 0.1% |

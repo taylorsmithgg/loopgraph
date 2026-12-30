@@ -94,6 +94,14 @@ per operator, and a list of them committed to a public repository is the leak
 it was written to prevent. Yours live in `~/.loopgraph/sensitive.toml`, on your
 machine.
 
+The hooks in `.githooks` hold this repository to the same rule. They refuse a
+commit or a push that carries a name from your list. Turn them on once per
+clone:
+
+```sh
+git config core.hooksPath "$PWD/.githooks"
+```
+
 ## Working on it
 
 ```sh
