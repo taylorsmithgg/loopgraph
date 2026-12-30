@@ -28,9 +28,9 @@ import time
 
 # Overridable so a guard that must exercise the retain path does not file its
 # own probe as a finding. SECURITYQUIET ran a real `mem retain` on every
-# evaluation and queued a sensitive-looking test string each time -- ten copies
-# of it were sitting on top of the real findings. A guard that fills
-# the queue it guards is worse than no guard.
+# evaluation and queued a sensitive-looking test string each time, on top of
+# the real findings. A guard that fills the queue it guards is worse than no
+# guard.
 QUEUE = os.environ.get("LOOPGRAPH_SECURITY_QUEUE") or os.path.join(
     os.path.expanduser("~"), ".loopgraph", "security.jsonl")
 REVIEWED = os.path.join(os.path.expanduser("~"), ".loopgraph", "security.reviewed")
@@ -41,11 +41,10 @@ RETRACTED = "__retracted__"
 
 # The one finding kind whose subject IS a memory id, so the only kind that can
 # be resolved against the memory index. The rest of the queue is a mixed
-# namespace -- some name no memory.
-# Named
-# here rather than spelled out at the producer and the consumer separately:
-# if those two strings drift, resolution matches nothing and stale rows
-# accumulate again, which is the failure this constant exists to prevent.
+# namespace, such as an account or a host. Named here rather than spelled
+# out at the producer and the consumer separately: if those two strings
+# drift, resolution matches nothing and stale rows accumulate again, which
+# is the failure this constant exists to prevent.
 MEMORY_WITHHELD = "memory withheld at safe scope"
 
 
@@ -93,7 +92,7 @@ def _rows(path: str | None = None) -> list[dict]:
     The comprehension that read this file sat inside the try that catches
     ValueError, so a single truncated line -- one interrupted append, one
     concurrent writer -- returned an empty queue and reported "nothing
-    outstanding" over the top of an unread finding. Retraction
+    outstanding" over the top of a finding nobody had read. Retraction
     doubles the write traffic into the file, which makes a torn line likelier
     rather than less. A bad line now costs that one finding, not all of them.
     """

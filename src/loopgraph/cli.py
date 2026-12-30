@@ -793,8 +793,8 @@ def main(argv: list[str] | None = None) -> int:
             # Only findings that name a memory, and only where the memory is
             # gone from the index. The queue carries hand-filed findings too,
             # whose subject is an account or a host and never was a memory
-            # id, so pruning by "subject not found" alone
-            # would retract live work.
+            # id, so pruning by "subject not found" alone would retract an
+            # open one.
             # `conn` above is the per-repo criteria graph, not this. Resolving
             # memory ids against it would find none of them and retract the
             # whole queue.

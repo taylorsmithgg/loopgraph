@@ -89,7 +89,7 @@ def test_a_broken_queue_never_fails_the_work(tmp_path):
 def test_one_torn_line_does_not_empty_the_queue(tmp_path):
     """The parse used to sit inside a try that returned [] on ValueError, so
     a single interrupted append reported "nothing outstanding" over the top
-    of an unread finding. Retraction doubles the writes into
+    of a finding nobody had read. Retraction doubles the writes into
     this file, which makes a torn line likelier, not rarer."""
     q, m = str(tmp_path / "q.jsonl"), str(tmp_path / "m")
     security.queue("withheld", "before", "an IP address", path=q)

@@ -31,7 +31,7 @@ A `PreToolUse` hook refuses to dispatch an agent whose scope another agent
 already holds. You declare the scope in the dispatch prompt:
 
 ```
-SCOPE: charts/values.yaml sql/57 rules/registry.yaml
+SCOPE: charts/values.yaml sql/12 rules/registry.yaml
 ```
 
 That is the whole interface. Undeclared scope is not blocked, non-Agent tools

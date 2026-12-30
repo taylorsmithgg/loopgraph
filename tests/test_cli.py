@@ -404,8 +404,8 @@ def mem_env(tmp_path, monkeypatch):
 
     `QUEUE` and `REVIEWED` are module constants resolved at import, so
     setenv is too late for them and a test would append tombstones to the
-    live queue -- the one holding an unread finding. The
-    memory DB is the other way round, read per call, so setenv works there.
+    live queue of the person who runs the suite. The memory DB is the other
+    way round, read per call, so setenv works there.
     """
     from loopgraph import security
     monkeypatch.setenv("LOOPGRAPH_MEMORY_DB", str(tmp_path / "mem.db"))
@@ -476,7 +476,7 @@ def test_forget_retracts_the_finding_it_filed(db, mem_env, capsys):
 def test_prune_retracts_only_findings_whose_memory_is_gone(db, mem_env, capsys):
     """The queue is a mixed namespace. Hand-filed findings name an account or
     a host and never were memory ids, so pruning on "subject not in nodes"
-    alone retracts an unrelated finding."""
+    alone retracts an open finding."""
     from loopgraph import security
     mem(db, mem_env, "retain", "the collector runs with api_key: 7d2f9ab4c1e05f63")
     live = capsys.readouterr().out.strip()

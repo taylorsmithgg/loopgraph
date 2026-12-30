@@ -428,11 +428,10 @@ def autolink(conn: sqlite3.Connection, mid: str, text: str,
 
     Two defences against hubs, which one-directional similarity produces on
     its own. Sampled after the first pass, about half the links were wrong,
-    and the pattern was obvious: abstract notes match everybody.
-    `retry_with_backoff` -- a note about a failure CLASS, phrased
-    in words every failure shares -- had reached degree 33 against a median
-    of 4, so it was being dragged into expansions for unrelated
-    subjects alike.
+    and the pattern was obvious: abstract notes match everybody. A note
+    about a failure CLASS, phrased in words every failure shares, had
+    reached degree 33 against a median of 4, so it was being dragged into
+    expansions for subjects that have nothing to do with it.
 
     - Mutual: B is only linked from A if A is also among B's own best hits.
       A hub matches everyone; almost no one is what the hub is about.
@@ -1178,8 +1177,8 @@ def import_markdown(conn: sqlite3.Connection, directory: str) -> dict:
             _set_mem_meta(conn, mid, m)
         imported.append(mid)
 
-    # The corpus writes wiki links both ways -- [[retry-with-
-    # backoff]] and [[retry_with_backoff]] name the same memory.
+    # The corpus writes wiki links both ways -- [[retry-with-backoff]] and
+    # [[retry_with_backoff]] name the same memory.
     # Matching literally drops a fifth of the graph and calls the targets
     # unwritten, which reads as a to-do list rather than a resolver bug.
     index = {_norm(r["id"]): r["id"] for r in

@@ -640,10 +640,10 @@ def current_turn(conn) -> str:
     """The user turn this session is in, when the harness reports turns.
 
     One Claude Code session was close to one task. One OMP session is not:
-    a main session carries dozens of user messages,
-    and the criteria of message one are not the definition of done for
-    message twenty. Empty means the harness reports no turns, and everything
-    below falls back to session scope.
+    a main session carries dozens of user messages, and the criteria of
+    message one are not the definition of done for message twenty. Empty
+    means the harness reports no turns, and everything below falls back to
+    session scope.
     """
     sk = session_key()
     return (meta_get(conn, "turn:" + sk, "") or "") if sk else ""
