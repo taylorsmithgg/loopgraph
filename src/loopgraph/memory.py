@@ -152,13 +152,34 @@ IDENTITY_PATTERNS: list[tuple[str, str]] = [
     # A dotted quad is an IP unless it is a version. "macOS 6.2.0.9" and
     # "logstash 8.14.0.1" identify no host.
     (r"(?<![\w.])(?<!v)(?<!version )(?<!release )(?<!Version )"
-     r"\b(?:\d{1,3}\.){3}\d{1,3}\b(?!\.\d)", "an IP address"),
+     r"\b(?:\d{1,3}\.){3}\d{1,3}\b(?!\.\d)(?:/\d{1,2}\b)?", "an IP address"),
+    # IPv6. A time (23:52:32), a certificate thumbprint (11:A3:43:...) and a
+    # bare "::/0" or "fe80::" have colons too, and identify no host.
+    (r"(?i)(?<![\w:.])(?:"
+     r"[0-9a-f]{3,4}(?::[0-9a-f]{1,4}){7}|"
+     r"(?:[0-9a-f]{1,4}:){2,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,4})?|"
+     r"[0-9a-f]{1,4}::[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){1,5}|"
+     r"[23f][0-9a-f]{3}::[0-9a-f]{1,4}"
+     r")(?![\w:])(?:/\d{1,3}\b)?", "an IP address"),
     # A bare service prefix in prose ("arn:aws:s3:") names nothing. Require a
     # region/account tail, which is the part that identifies an estate.
     (r"\barn:aws:[a-z0-9-]+:[a-z0-9-]*:[^\s:]+", "an AWS ARN"),
     (r"\b\d{12}\b", "an AWS account id"),
     (r"(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b",
      "a tenant or object id"),
+    # A bare resource id has no account in it, and still points at one estate.
+    (r"\b(?:i|vpc|vpce|subnet|sg|nat|eni|igw|eigw|eice|rtb|acl|pcx|tgw|vol|"
+     r"snap|ami|fs|lt|eipalloc)-(?:[0-9a-f]{17}|[0-9a-f]{8})\b|"
+     r"\bj-[0-9A-Z]{12,}\b|\bZ0[0-9A-Z]{11,}\b|\bE(?=[A-Z]*\d)[0-9A-Z]{13}\b|"
+     r"\b(?:internal-)?k8s-[a-z0-9]+-[a-z0-9]+-[0-9a-f]{10}\b(?:[\w.-]*\w)?",
+     "an infrastructure id"),
+    # Hosts whose first label is a name that somebody chose or was given.
+    (r"(?i)\b(?:[\w-]+\.)+(?:ts\.net|compute\.internal|elb\.amazonaws\.com|"
+     r"azurewebsites\.(?:net|us)|azurecr\.(?:io|us)|azurefd\.net|"
+     r"onmicrosoft\.(?:com|us))\b|"
+     r"\b[a-z0-9]{10}\.execute-api\.[\w.-]+\.amazonaws\.com\b|"
+     r"\b(?:[\w-]+\.)+[a-z]{2}(?:-gov)?-[a-z]+-\d\.elb\.amazonaws\.com\b",
+     "an internal host"),
     # git@ and noreply@ on a public forge are addresses of a service, not of
     # a person, and appear in every clone URL.
     (r"(?i)(?<![\w.+-])(?!git@|noreply@|no-reply@)[\w.+-]+@"

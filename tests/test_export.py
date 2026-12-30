@@ -115,6 +115,35 @@ def test_shared_keeps_the_fact_and_hides_the_name(store, clients):
     assert store.broken_links() == []
 
 
+@pytest.mark.parametrize("address", [
+    "192.0.2.0/24", "2001:db8:b29:3504::/64", "2001:db8::1", "2001:db8:1::a:b",
+    "2001:db8:0:1:2:3:4:5", "fe80::1ff:fe23:4567:890a"])
+def test_shared_hides_an_address_with_its_range(store, clients, address):
+    store.add(f"egress is `{address}` for all", "egress")
+    assert store.run("export", store.out, "--audience", "shared") == 0
+    assert "egress is `[IP address]` for all" in store.everything()
+
+
+@pytest.mark.parametrize("name", [
+    "vpc-0123456789abcdef0", "nat-0123456789abcdef0", "i-01234567",
+    "j-0123456789AB", "tail0123ab.ts.net", "host.tail0123ab.ts.net",
+    "web-123.us-east-1.elb.amazonaws.com", "example.onmicrosoft.com",
+    "internal-k8s-web-web-0123456789"])
+def test_shared_hides_a_bare_infrastructure_name(store, clients, name):
+    store.add(f"the connector is in `{name}` today", "infra")
+    assert store.run("export", store.out, "--audience", "shared") == 0
+    assert name not in store.everything()
+
+
+@pytest.mark.parametrize("text", [
+    "at 23:52:32 UTC", "thumbprint 11:A3:43:E8:58:19:E5:BD", "route ::/0",
+    "call std::string", "EXPLAINABILITY of i-frames", "use sts.amazonaws.com"])
+def test_shared_keeps_what_only_looks_like_an_address(store, clients, text):
+    store.add(text, "plain")
+    assert store.run("export", store.out, "--audience", "shared") == 0
+    assert text in store.everything()
+
+
 def test_only_shared_sections_reach_a_shared_export(store, clients):
     for section in export.SECTIONS:
         store.add(f"a fact about {section}", section, verdict=section)
