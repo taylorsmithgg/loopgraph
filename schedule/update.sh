@@ -55,6 +55,12 @@ update_code
 if [ -d "$corpus" ]; then
     lg mem import "$corpus" >/dev/null || problem="${problem:+$problem; }the memory import failed"
 fi
+# Your own step, for example one that adds new clients to sensitive.toml. The
+# shared pages need that list, so a failure here is a problem to report.
+prepare=$HOME/.loopgraph/before-export
+if [ -x "$prepare" ]; then
+    "$prepare" || problem="${problem:+$problem; }$prepare failed"
+fi
 # The marker says that an export made this folder, and for whom. Never start
 # one here.
 for pages in "$HOME/loopgraph-kb" "$HOME/loopgraph-shared"; do

@@ -1,9 +1,11 @@
 # Automatic update
 
-`update.sh` runs every hour and does three things:
+`update.sh` runs every hour and does four things:
 
 - It moves `main` in this checkout forward to `main` on GitHub.
 - It adds memory files that no session put in the index.
+- It runs `~/.loopgraph/before-export` if that file exists and is executable.
+  Use it to keep the client list in `~/.loopgraph/sensitive.toml` current.
 - It refreshes the pages in `~/loopgraph-kb` and `~/loopgraph-shared`. It skips
   a folder that no export made, and each folder keeps its audience.
 

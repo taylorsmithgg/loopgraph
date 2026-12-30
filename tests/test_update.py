@@ -110,6 +110,23 @@ def test_no_network_is_not_a_problem(world):
     assert world.head() == old and world.notes() == 0
 
 
+def test_your_own_step_runs_before_the_export(world):
+    step = world.home / ".loopgraph" / "before-export"
+    step.parent.mkdir()
+    step.write_text(f'#!/bin/sh\necho step >> "{world.home}/uv.log"\n')
+    world.update()
+    assert not (world.home / "uv.log").exists()     # not executable, not run
+    step.chmod(0o755)
+    pages = world.home / "loopgraph-shared"
+    pages.mkdir()
+    (pages / ".loopgraph-export.json").write_text("{}")
+    assert world.update().returncode == 0
+    calls = (world.home / "uv.log").read_text()
+    assert calls.index("step") < calls.index("mem export")
+    step.write_text("#!/bin/sh\nexit 1\n")
+    assert world.update().returncode == 1 and world.notes() == 1
+
+
 @pytest.mark.parametrize("name", ["loopgraph-kb", "loopgraph-shared"])
 def test_only_an_existing_export_is_refreshed(world, name):
     pages = world.home / name
