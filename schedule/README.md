@@ -1,3 +1,34 @@
+# Automatic update
+
+`update.sh` runs every hour and does three things:
+
+- It moves `main` in this checkout forward to `main` on GitHub.
+- It adds memory files that no session put in the index.
+- It refreshes the pages in `~/loopgraph-kb`, if an export made that folder.
+
+It does not touch a checkout that has uncommitted changes, is on another
+branch, or has commits that GitHub does not have in its history. If the new
+version does not start, it goes back to the old one. In each of these cases
+macOS shows one notification.
+
+The job does not pick up an edit to a memory file that is already in the
+index. Use `mem retain --supersedes` to change a memory. A new memory gets a
+page only after `mem verdict keep`.
+
+    sed -e "s|{{UV_DIR}}|$(dirname "$(command -v uv)")|g" \
+        -e "s|{{LOOPGRAPH}}|$PWD|g" \
+        -e "s|{{HOME}}|$HOME|g" \
+        schedule/com.loopgraph.update.plist.template \
+      > ~/Library/LaunchAgents/com.loopgraph.update.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.loopgraph.update.plist
+
+`~/.loopgraph/update.state` holds the time and the result of the last run.
+`~/.loopgraph/update.log` holds each update and each problem. To remove the
+job:
+
+    launchctl bootout gui/$(id -u)/com.loopgraph.update
+    rm ~/Library/LaunchAgents/com.loopgraph.update.plist
+
 # Scheduled distillation
 
 `harvest` mines transcripts for what recurred across sessions; `reflect` finds
