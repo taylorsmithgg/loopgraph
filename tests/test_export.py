@@ -117,7 +117,7 @@ def test_shared_keeps_the_fact_and_hides_the_name(store, clients):
 
 @pytest.mark.parametrize("address", [
     "192.0.2.0/24", "2001:db8:b29:3504::/64", "2001:db8::1", "2001:db8:1::a:b",
-    "2001:db8:0:1:2:3:4:5", "fe80::1ff:fe23:4567:890a"])
+    "2001:db8:0:1:2:3:4:5", "fe80::1ff:fe23:4567:890a", "ip-192-0-2-10"])
 def test_shared_hides_an_address_with_its_range(store, clients, address):
     store.add(f"egress is `{address}` for all", "egress")
     assert store.run("export", store.out, "--audience", "shared") == 0
@@ -201,6 +201,19 @@ def test_every_link_in_the_output_has_a_target(store):
     store.add("an odd one", "odd", verdict="machine")
     store.run("export", store.out)
     assert store.broken_links() == []
+
+
+def test_an_old_page_says_that_it_is_old(store):
+    store.add("The old port is 9200.", "old-port")
+    store.add("The new port is 9300.", "new-port")
+    path = os.path.join(store.corpus, "old-port.md")
+    text = open(path).read()
+    open(path, "w").write(re.sub(r"created: \S+", "created: 2020-01-01", text))
+    assert store.run("export", store.out) == 0
+    old, new = (open(os.path.join(store.out, "pages", f)).read()
+                for f in ("old-port.md", "new-port.md"))
+    assert "More than 90 days old" in old and "days old" not in new
+    assert "1 of them" in open(os.path.join(store.out, "index.md")).read()
 
 
 def test_a_title_keeps_what_follows_a_colon(store):

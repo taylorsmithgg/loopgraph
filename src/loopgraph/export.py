@@ -35,7 +35,7 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from . import memory
@@ -57,6 +57,8 @@ VERDICTS = (*SECTIONS, "drop")
 MARKER = ".loopgraph-export.json"
 # A topic page with two entries is an index of an index.
 MIN_TOPIC = 5
+# A page older than this says so. It names no age, so a page changes once.
+OLD_DAYS = 90
 _RETIRED = re.compile(r"\W*superseded\b", re.I)
 
 
@@ -304,7 +306,12 @@ def render(conn: sqlite3.Connection, kept: list[Memory],
             related[a].add(b)
             related[b].add(a)
 
+    oldest = (datetime.now(timezone.utc) - timedelta(days=OLD_DAYS)).date().isoformat()
+    old = sum(m.created < oldest for m in kept)
     index = ["# Knowledge base", "", f"{len(kept)} pages."]
+    if old:
+        index[-1] += (f" {old} of them are more than {OLD_DAYS} days old, and "
+                      "each one says so. Check such a fact before you use it.")
     files, topic_of = {}, {}
     for section, (heading, _) in SECTIONS.items():
         mine = [m for m in kept if m.section == section]
@@ -324,7 +331,11 @@ def render(conn: sqlite3.Connection, kept: list[Memory],
         heading, topic, file = topic_of[id(m)]
         text = [f"# {titles[name]}", "",
                 f"Recorded {m.created}. {heading}: "
-                f"[{topic}](../topics/{quote(file)}).", "", body(m.body)]
+                f"[{topic}](../topics/{quote(file)}).", ""]
+        if m.created < oldest:
+            text += [f"> More than {OLD_DAYS} days old, and possibly no longer "
+                     "true. Check it before you use it.", ""]
+        text.append(body(m.body))
         if related[name]:
             text += ["", "## Related", ""]
             text += [f"- {to(n)}" for n in sorted(related[name])]

@@ -140,6 +140,24 @@ pages that an earlier export wrote.
 
 `--all-projects` adds the memory folders of single projects.
 
+A page that is more than 90 days old says so, and the index counts such pages.
+An old fact can still be true, so the export keeps it.
+
+### Give people a copy that you approved
+
+The hourly job writes the shared folder again, so a review of today's pages
+says nothing about the pages of tomorrow. Keep a second folder for the copy
+that people read, and move only what you have read:
+
+```console
+$ diff -ru ~/loopgraph-approved ~/loopgraph-shared
+$ rsync -a --delete --exclude .loopgraph-export.json \
+    ~/loopgraph-shared/ ~/loopgraph-approved/
+```
+
+Read the output of `diff` before you run `rsync`. Publish the approved folder,
+never the shared one.
+
 ## Recall scope
 
 One store is reachable from every harness on the machine, and those harnesses

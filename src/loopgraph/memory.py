@@ -153,6 +153,8 @@ IDENTITY_PATTERNS: list[tuple[str, str]] = [
     # "logstash 8.14.0.1" identify no host.
     (r"(?<![\w.])(?<!v)(?<!version )(?<!release )(?<!Version )"
      r"\b(?:\d{1,3}\.){3}\d{1,3}\b(?!\.\d)(?:/\d{1,2}\b)?", "an IP address"),
+    # The name that AWS gives a node is its address with dashes.
+    (r"(?i)\bip-(?:\d{1,3}-){3}\d{1,3}\b", "an IP address"),
     # IPv6. A time (23:52:32), a certificate thumbprint (11:A3:43:...) and a
     # bare "::/0" or "fe80::" have colons too, and identify no host.
     (r"(?i)(?<![\w:.])(?:"
