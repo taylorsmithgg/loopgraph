@@ -241,3 +241,211 @@ def test_green_guards_are_not_success_while_the_goal_is_unspecified(env):
     assert terminal_state(conn, {}) is None
     coord.clear_goal(conn, "waived")
     assert terminal_state(conn, {}) == "success"
+
+
+# --- turns: one session, many requests --------------------------------------
+#
+# A Claude Code session was close to one task. An OMP main session is not, and
+# the gate ran in none of them. Session scope alone would bind request twenty
+# to the criteria of request one.
+
+SECOND = "now make the export job write the totals row at the end of the file"
+
+
+@pytest.fixture
+def turns(env, monkeypatch):
+    prompt_hook = _hook("spec_prompt")
+    monkeypatch.setattr(prompt_hook, "_fence_in_background", lambda: None)
+
+    def submit_turn(prompt, turn_id):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+            {"prompt": prompt, "turn_id": turn_id})))
+        buf = io.StringIO()
+        real, sys.stdout = sys.stdout, buf
+        try:
+            prompt_hook.main()
+        finally:
+            sys.stdout = real
+        out = buf.getvalue().strip()
+        return json.loads(out) if out else {}
+
+    env.submit_turn = submit_turn
+    return env
+
+
+def _mine(env, cid, cmd):
+    conn = env.conn()
+    add_criterion(conn, cid, f"{cid} holds", cmd, {})
+    coord.set_node_flags(conn, cid, session=coord.session_key(),
+                         turn=coord.current_turn(conn))
+
+
+def test_a_met_criterion_from_turn_one_does_not_silence_turn_two(turns):
+    turns.submit_turn(GOAL, "u1")
+    _mine(turns, "C1", "true")
+    assert "decision" not in turns.stop(stop_hook_active=False)
+    out = turns.submit_turn(SECOND, "u2")
+    assert "additionalContext" in out["hookSpecificOutput"]
+    assert turns.stop(stop_hook_active=False)["decision"] == "block"
+
+
+def test_an_open_criterion_from_an_earlier_turn_is_named_not_enforced(turns):
+    turns.submit_turn(GOAL, "u1")
+    _mine(turns, "C1", "false")
+    assert turns.stop(stop_hook_active=False)["decision"] == "block"
+    turns.submit_turn(SECOND, "u2")
+    _mine(turns, "T2-C1", "true")
+    out = turns.stop(stop_hook_active=False)
+    assert "decision" not in out
+    assert "C1 (from an earlier turn of this session" in out["systemMessage"]
+
+
+def _suggested(text):
+    import re
+    return re.search(r"loopgraph add (\S+C1) ", text).group(1)
+
+
+def test_the_second_turn_is_told_an_id_that_is_free(turns):
+    first = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    _mine(turns, first, "true")
+    out = turns.submit_turn(SECOND, "u2")
+    second = _suggested(out["hookSpecificOutput"]["additionalContext"])
+    assert second != first
+    # Turn one's criterion is met and on record. It must not count as this
+    # turn's declaration, or the second request of a session is never asked.
+    demand = turns.stop(stop_hook_active=False, turn_mutated=True)
+    assert demand["decision"] == "block"
+    assert f"add {second}" in demand["reason"]
+
+
+def test_two_sessions_in_one_repository_are_told_different_ids(turns, monkeypatch):
+    """Ids are unique per graph. Both sessions are in their first turn, and a
+    per-session counter gave both of them `C1`."""
+    mine = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-B")
+    theirs = _suggested(turns.submit_turn(SECOND, "u1")["hookSpecificOutput"]["additionalContext"])
+    assert mine != theirs
+    _mine(turns, theirs, "false")                     # B declares; no collision
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-under-test")
+    _mine(turns, mine, "true")                        # A declares its own
+    assert "decision" not in turns.stop(stop_hook_active=False)   # B's open one is not A's
+
+
+def test_a_criterion_left_by_an_old_session_does_not_take_the_suggested_id(turns):
+    """31 graphs on this machine hold a `C1` from August. The first prompt of
+    a new session in one of them suggested `C1`, and `add` refused it."""
+    add_criterion(turns.conn(), "C1", "left behind", "false", {})
+    suggested = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    assert suggested != "C1"
+    _mine(turns, suggested, "true")
+    assert "decision" not in turns.stop(stop_hook_active=False)
+
+
+def test_a_repeated_announcement_of_one_prompt_is_one_turn(turns):
+    turns.submit_turn(GOAL, "u1")
+    turns.submit_turn(GOAL, "u1")
+    assert coord.turn_ordinal(turns.conn()) == 1
+
+
+def test_a_new_turn_drops_the_goal_the_last_one_left_unanswered(turns):
+    turns.submit_turn(GOAL, "u1")
+    turns.submit_turn(SECOND, "u2")
+    assert coord.goal_pending(turns.conn()) == SECOND
+
+
+def test_two_sessions_in_one_graph_do_not_answer_for_each_others_goal(turns, monkeypatch):
+    """Every session outside a git repository shares one graph. With one goal
+    slot per graph, session B was asked for an end-state to A's request."""
+    turns.submit_turn(GOAL, "a1")
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-B")
+    assert coord.goal_pending(turns.conn()) == ""
+    turns.submit_turn(SECOND, "b1")
+    assert coord.goal_pending(turns.conn()) == SECOND
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-under-test")
+    assert coord.goal_pending(turns.conn()) == GOAL
+
+
+def test_a_turn_that_changed_nothing_is_not_asked_for_an_end_state(turns):
+    turns.submit_turn(GOAL, "u1")
+    assert "decision" not in turns.stop(stop_hook_active=False, turn_mutated=False)
+    assert coord.goal_pending(turns.conn()) == ""
+
+
+def test_a_turn_that_changed_something_is_still_asked(turns):
+    turns.submit_turn(GOAL, "u1")
+    assert turns.stop(stop_hook_active=False, turn_mutated=True)["decision"] == "block"
+
+
+def test_a_quiet_turn_is_still_held_to_criteria_it_declared(turns):
+    turns.submit_turn(GOAL, "u1")
+    _mine(turns, "C1", "false")
+    assert turns.stop(stop_hook_active=False, turn_mutated=False)["decision"] == "block"
+
+
+def test_the_handed_out_id_says_who_declares_whatever_the_environment_claims(turns, monkeypatch):
+    """The prompt hands one prefix to one session and turn. A CLI call from a
+    process with a stale identity still declares for that session."""
+    from loopgraph.cli import main
+    suggested = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "a-stale-identity")
+    assert main(["--db", turns.path, "add", suggested, "--statement", "s",
+                 "--cmd", "false", "--goal", "--no-audit"]) == 0
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "session-under-test")
+    flags = coord.node_flags(turns.conn(), suggested)
+    assert (flags["session"], flags["turn"]) == ("session-under-test", "u1")
+    assert turns.stop(stop_hook_active=False)["decision"] == "block"
+
+
+def test_run_without_an_id_runs_only_what_this_session_answers_for(turns, monkeypatch, capsys, tmp_path):
+    """It ran every criterion in the graph and exited 1, silently, on another
+    session's open goal. A live agent took that for its own failure, adopted
+    the stranger's criterion and then dropped it."""
+    from loopgraph.cli import main
+    theirs = tmp_path / "their-check-ran"
+    conn = turns.conn()
+    add_criterion(conn, "THEIRS", "their goal", f"touch {theirs}; false", {})
+    coord.set_node_flags(conn, "THEIRS", session="session-A")
+    suggested = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    _mine(turns, suggested, "true")
+    capsys.readouterr()
+    assert main(["--db", turns.path, "run"]) == 0          # mine passed; theirs is theirs
+    assert not theirs.exists()                             # and was not even run
+    assert f"{suggested} passed" in capsys.readouterr().err
+
+
+def test_check_shows_only_what_it_answers_for_and_status_shows_the_board(turns, capsys):
+    """`check` exited 0 for this session and printed another session's open
+    criterion as "not met yet". The agent believed the words, not the code.
+
+    THEIRS is not a goal and has no goal above it, so it also trips the
+    orphan rule, and its audit says it can be gamed: every channel a
+    stranger's criterion can reach the caller through."""
+    from loopgraph.cli import main
+    conn = turns.conn()
+    add_criterion(conn, "THEIRS", "their check", "false", {})
+    coord.set_node_flags(conn, "THEIRS", session="session-A")
+    coord.record_audit(conn, "THEIRS", {"ok": True, "gameable": True, "cheat_class": "shortcut"})
+    main(["--db", turns.path, "run", "THEIRS"])
+    suggested = _suggested(turns.submit_turn(GOAL, "u1")["hookSpecificOutput"]["additionalContext"])
+    _mine(turns, suggested, "true")
+    main(["--db", turns.path, "run"])
+    capsys.readouterr()
+
+    main(["--db", turns.path, "status"])
+    board = capsys.readouterr().out
+    assert "THEIRS not met yet" in board                 # the board shows it
+
+    assert main(["--db", turns.path, "check"]) == 0
+    shown = capsys.readouterr().out
+    # One note, two lines: what it is, and adopt or drop. Nowhere else.
+    named = [line for line in shown.splitlines() if "THEIRS" in line]
+    assert len(named) == 2, shown
+    assert named[0].startswith("THEIRS is open but nothing in this session enforces it")
+    assert named[1].startswith("  Run `loopgraph adopt THEIRS`")
+
+    assert main(["--db", turns.path, "check", "--json"]) == 0
+    raw = capsys.readouterr().out
+    report = json.loads(raw)
+    assert "THEIRS" not in raw
+    assert list(report["statuses"]) == [suggested]
+    assert report["terminal_state"] == "success"

@@ -476,3 +476,30 @@ def test_a_legacy_unstamped_marker_loses_to_a_stamped_one(tmp_path, monkeypatch)
     c = open_db(legacy); meta_set(c, "gate_seen:sess-legacy", "1"); c.commit()
     c = open_db(fresh); meta_set(c, "gate_seen:sess-legacy", "1700000000.0"); c.commit()
     assert coord.session_graph_path() == fresh
+
+
+def test_an_omp_tool_subprocess_has_a_session_identity(monkeypatch):
+    """OMP exports PI_SESSION_ID to every tool call. Without it the CLI an OMP
+    agent runs stamps no owner, and the gate enforces none of its criteria."""
+    from loopgraph import coord
+    for name in ("LOOPGRAPH_SESSION", "CLAUDE_CODE_BRIDGE_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PI_SESSION_ID", "01a1-omp")
+    assert coord.session_key() == "01a1-omp"
+    monkeypatch.setenv("LOOPGRAPH_SESSION", "explicit")
+    assert coord.session_key() == "explicit"
+
+
+def test_the_session_file_outranks_an_inherited_session_id(monkeypatch):
+    """Measured in an OMP Python kernel: PI_SESSION_ID was the id of the
+    session that had launched OMP, PI_SESSION_FILE named the real one."""
+    from loopgraph import coord
+    for name in ("LOOPGRAPH_SESSION", "CLAUDE_CODE_BRIDGE_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    real = "01a00000-0000-7000-8000-000000000002"
+    monkeypatch.setenv("PI_SESSION_ID", "01a00000-0000-7000-8000-000000000001")
+    monkeypatch.setenv("PI_SESSION_FILE", f"/s/-tmp-/2026-11-13T00-07-54-000Z_{real}.jsonl")
+    assert coord.session_key() == real
+    # A subagent transcript is named for the agent. Its id is the variable.
+    monkeypatch.setenv("PI_SESSION_FILE", f"/s/-tmp-/2026-11-13T00-07-54-000Z_{real}/Scout.jsonl")
+    assert coord.session_key() == "01a00000-0000-7000-8000-000000000001"

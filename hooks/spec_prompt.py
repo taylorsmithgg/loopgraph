@@ -29,7 +29,10 @@ loopgraph: no end-state is on record for this repo.
 
 Before finishing, declare what would make this request true:
   loopgraph add C1 --statement "<what must be true when this is done>" \\
-      --cmd "<shell check>" --goal
+      --cmd '<shell check>' --goal
+Put the check in SINGLE quotes. In double quotes your shell expands `$(...)`
+and `$VAR` now, while the file is still missing, and stores the result: a
+check that can never pass.
 The check must be RED now and GREEN when the work is done; `add` runs it and
 refuses it if it already passes. Prefer a check that runs the system over one
 that greps the source - it admits every implementation that works, not just
@@ -40,8 +43,9 @@ If this request has no checkable end-state - a question, a lookup, a
 judgement call - say so now and carry on:
   loopgraph noop --reason "<why>"
 
-The Stop hook re-runs every check and will not let the turn end while one
-fails, which is what makes the session drive to done instead of stopping at
+`loopgraph run` runs your checks again; `check` and `status` only read the
+last result. The Stop hook re-runs every check and will not let the turn end
+while one fails, which is what makes the session drive to done instead of stopping at
 the first plausible resting point. `loopgraph drop <id>` withdraws a
 criterion that turns out to misread the request."""
 
@@ -68,16 +72,23 @@ def main() -> int:
         conn = coord.open_project_db(ev.get("cwd"), ev.get("transcript_path"))
         if not coord.loop_enabled(conn):
             return 0
+        # A harness that reports turns sends the id of the user message. From
+        # then on "under contract" means this turn's own criteria: a goal
+        # criterion from message one must not silence message twenty.
+        turn_n = coord.begin_turn(conn, str(ev.get("turn_id") or ""))
         goalish = [c for c in all_criteria(conn)
-                   if not coord.node_flags(conn, c["id"]).get("guard")]
+                   if not coord.node_flags(conn, c["id"]).get("guard")
+                   and (not turn_n or coord.owned_here(conn, c["id"]))]
         if goalish:
             return 0               # already under contract; say nothing
         coord.note_goal(conn, prompt.splitlines()[0])
+        prefix = coord.id_prefix(conn)
         _fence_in_background()
     except Exception:
         return 0                   # never block a prompt on this
+    contract = CONTRACT.replace("C1", prefix + "C1").replace("C2", prefix + "C2")
     print(json.dumps({"hookSpecificOutput": {
-        "hookEventName": "UserPromptSubmit", "additionalContext": CONTRACT}}))
+        "hookEventName": "UserPromptSubmit", "additionalContext": contract}}))
     return 0
 
 

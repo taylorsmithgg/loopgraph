@@ -1,0 +1,15 @@
+{
+  "cors": {
+    "origins": [
+      "https://portal.example.com",
+      "https://admin.example.com"
+    ]
+  },
+  "environment": "commercial",
+  "features": {
+    "export": false,
+    "reports": true
+  },
+  "region": "us-east-1",
+  "service": "reports-api"
+}

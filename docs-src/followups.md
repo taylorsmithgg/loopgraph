@@ -15,7 +15,15 @@ Findings raised during P0+P1 that were reviewed, judged real, and deliberately n
 
 This is spec-mandated behaviour (design §5.1, §6.2 treat a non-completing run as leaving the *previous* verdict intact), not an implementation slip. It is nonetheless the "dead but looks alive" pattern sitting in the module the Stop hook will read.
 
-**Ruling:** deferred to the P2 hooks plan, where it actually bites. Decide there whether a criterion whose latest run failed should drop to `unproven`, or whether the hook should require a bounded `staleness_window_s` on every criterion.
+**Ruling:** deferred to the P2 hooks plan, where it actually bites.
+
+**Resolved 2026-11-12.** A pass followed by a run that ended without a verdict
+now reads `unproven`. The Stop hook runs under OMP with a time budget, so "the
+check could not finish" became a routine event, not a rare one, and a criterion
+that can no longer be evaluated was being reported as a met specification. A
+failing verdict is not forgiven the same way: `open` followed by a timeout
+stays `open`. A run the stop budget cut short is not a timeout and leaves no
+row. Pinned by `test_a_pass_does_not_outlive_a_later_run_that_could_not_finish`.
 
 ## 2. `stdout_int_gte` sign-flip on `<digit>.-<digit>`
 

@@ -251,3 +251,12 @@ def test_run_evidence_finalizes_row_on_unexpected_error(conn):
     assert row["ended_at"] is not None
     assert row["timed_out"] == 0
     assert row["ok"] is None
+
+
+def test_a_timeout_kills_the_command_and_not_only_its_shell(conn):
+    """`sh -c 'sleep 300; true'` forks. Killing the shell left the sleep
+    running after every timed-out check."""
+    import subprocess
+    add_criterion(conn, "C1", "s", "sleep 47.0191; true", {}, timeout_s=1)
+    run_evidence(conn, "C1")
+    assert subprocess.run(["pgrep", "-f", "sleep 47.0191"], capture_output=True).returncode != 0

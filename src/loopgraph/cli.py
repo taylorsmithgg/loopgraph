@@ -19,7 +19,9 @@ from .state import blocked, record_status, statuses, workable
 from .weakness import BASE_SCORE, weakness
 
 
-def _report(conn, cfg) -> dict:
+def _report(conn, cfg, only=None) -> dict:
+    # `only` narrows every field to one session's criteria. `check` passes
+    # it; `status` shows the board and does not.
     # One clock reading threaded through every call below. Each of these
     # independently defaults to datetime.now(timezone.utc) when `now` is
     # omitted, and terminal_state() recomputes statuses()/evaluate_rules()
@@ -29,12 +31,13 @@ def _report(conn, cfg) -> dict:
     # within the same report. This is a single consistent clock, not
     # caching: status is still recomputed on every read.
     now = datetime.now(timezone.utc)
+    keep = (lambda k: True) if only is None else (lambda k: k in only)
     return {
-        "statuses": statuses(conn, now=now),
-        "workable": workable(conn, now=now),
-        "blocked": blocked(conn, now=now),
-        "rules": evaluate_rules(conn, cfg, now=now),
-        "terminal_state": terminal_state(conn, cfg, now=now),
+        "statuses": statuses(conn, now=now, only=only),
+        "workable": [k for k in workable(conn, now=now) if keep(k)],
+        "blocked": {k: v for k, v in blocked(conn, now=now).items() if keep(k)},
+        "rules": evaluate_rules(conn, cfg, now=now, only=only),
+        "terminal_state": terminal_state(conn, cfg, now=now, only=only),
     }
 
 
@@ -128,7 +131,10 @@ def _rule_line(rule: dict) -> str:
     return f"{words[:1].upper()}{words[1:]}: {detail.split(': ', 1)[1]} ({rid})"
 
 
-def _print_human(conn, report) -> None:
+def _print_human(conn, report, only=None) -> None:
+    # `only` is the set the report was built for. A stranger's open criterion
+    # listed beside the caller's own, in the same words, read as "yours is
+    # not met either". It still gets its own line further down.
     st = report["statuses"]
     counts = {s: sum(1 for v in st.values() if v == s) for s in set(st.values())}
     if not counts:
@@ -158,7 +164,8 @@ def _print_human(conn, report) -> None:
         print(f"{cid} is waiting for {', '.join(deps)}")
     for rule in report["rules"]:
         print(_rule_line(rule))
-    aud = coord.audit_state(conn)
+    aud = {k: [c for c in v if only is None or c in only]
+           for k, v in coord.audit_state(conn).items()}
     if aud["gameable"]:
         print("These checks could pass without the work being done: "
               + ", ".join(aud["gameable"]))
@@ -168,7 +175,7 @@ def _print_human(conn, report) -> None:
               + ", ".join(aud["sabotage_only"])
               + ". That defeats any check, so it is not a reason to rewrite "
               "these.")
-    if aud["unaudited"]:
+    if aud["unaudited"] and not coord.in_omp():
         n = len(aud["unaudited"])
         print(f"{n} {'check has' if n == 1 else 'checks have'} never been "
               f"audited ({', '.join(aud['unaudited'][:5])}). Run "
@@ -181,9 +188,20 @@ def _print_human(conn, report) -> None:
               f"  Run `loopgraph adopt {u['id']}` to take it on, or "
               f"`loopgraph drop {u['id']}` to remove it.")
     pending = coord.goal_pending(conn)
-    if pending:
+    # The gate settles the goal at the next stop. Until then a declared
+    # criterion already answers it, and saying "nothing has been declared"
+    # sent a live agent looking for a second way to declare one.
+    declared = any(coord.owned_here(conn, c["id"])
+                   and not coord.node_flags(conn, c["id"]).get("guard")
+                   for c in all_criteria(conn))
+    if pending and not declared:
         print(f"A goal is set but nothing has been declared against it yet: "
               f"{pending}")
+    for c in all_criteria(conn):
+        if (coord.node_flags(conn, c["id"]).get("never_red")
+                and coord.owned_here(conn, c["id"])):
+            print(f"{c['id']} was declared after the work and was never seen "
+                  f"to fail. It can hold a regression, not prove the change.")
     print(STATE_WORDS.get(report["terminal_state"],
                           f"Stopped: {report['terminal_state']}."))
     print(_gate_line(conn, report.get('_db', '')))
@@ -868,16 +886,32 @@ def main(argv: list[str] | None = None) -> int:
             # rejected a malformed --expect (wrong type, unknown key,
             # uncompilable stdout_matches regex) -- see evidence.py.
             print(f"add: cannot add {args.id!r}: {exc}", file=sys.stderr)
+            prefix = coord.id_prefix(conn)
+            if (isinstance(exc, sqlite3.IntegrityError) and prefix
+                    and not args.id.startswith(prefix)):
+                print(f"  {args.id} is taken in this graph: an earlier turn or "
+                      f"another session declared it. Use {prefix}{args.id}.",
+                      file=sys.stderr)
             return 2
 
         if args.is_global:
             coord.set_node_flags(conn, args.id, **{"global": True})
         if args.guard:
             coord.set_node_flags(conn, args.id, guard=True)
+        elif coord.prefix_owner(conn, args.id) and not args.is_global:
+            # The id carries a prefix that one prompt handed to one session.
+            # That is a better statement of who is declaring than the
+            # environment of whichever process the agent ran this from.
+            owner, turn = coord.prefix_owner(conn, args.id)
+            coord.set_node_flags(conn, args.id, session=owner, turn=turn)
         elif coord.session_key() and not args.is_global:
             # Stamp the author so a second session sharing this database is
             # not held to a goal it never stated.
             coord.set_node_flags(conn, args.id, session=coord.session_key())
+            if coord.current_turn(conn):
+                coord.set_node_flags(conn, args.id, turn=coord.current_turn(conn))
+        if args.allow_green and not args.guard:
+            coord.set_node_flags(conn, args.id, never_red=True)
 
         # Entailment gate (weakness.py, arXiv:2301.12987). A check that is
         # green before the work has not been shown to distinguish done from
@@ -897,6 +931,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"  cmd: {args.evidence_cmd}\n"
                     "  Write the check that is red right now and green when the "
                     "work is finished.\n"
+                    "  If the work is already finished, the honest check is green "
+                    "now: add it with --allow-green.\n"
                     "  If it is a regression fence that must simply stay green, "
                     "add it with --guard.",
                     file=sys.stderr,
@@ -912,7 +948,12 @@ def main(argv: list[str] | None = None) -> int:
                     "toward one guessed implementation instead of the outcome.",
                     file=sys.stderr,
                 )
-        if not args.audit and not args.no_audit \
+        # Not by default under OMP. Of 71 criteria audited on this machine, 70
+        # came back gameable, so the verdict told the agent nothing, and each
+        # audit is a model request. Two live OMP agents read the "never
+        # audited" line, ran `game`, waited 30 s on it, and one then dropped a
+        # sound criterion. `--audit` and `loopgraph game` still run one.
+        if not args.audit and not args.no_audit and not coord.in_omp() \
                 and os.environ.get("LOOPGRAPH_AUDIT", "") != "0":
             # Audit by default WITHOUT blocking: the reasoning is ~20s and
             # irreducible, so detach it rather than make authoring wait.
@@ -1000,12 +1041,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "run":
-        targets = [args.id] if args.id else [c["id"] for c in all_criteria(conn)]
+        # Without an id this runs what the caller answers for, and no more.
+        # It ran every criterion in the graph: another session's checks,
+        # with their cost and side effects, and then exited 1 on that
+        # session's open goal without a word. A live agent took the silent 1
+        # for its own failure, adopted the stranger's criterion and dropped it.
+        mine = {c["id"] for c in all_criteria(conn)
+                if coord.owned_here(conn, c["id"])}
+        targets = [args.id] if args.id else sorted(mine)
         failures = []
         for cid in targets:
             try:
-                run_evidence(conn, cid)
+                r = run_evidence(conn, cid)
                 record_status(conn, cid)
+                tail = ((r["stdout"] or "").strip().splitlines() or [""])[-1]
+                # On stderr: stdout of `run` has always been empty, and
+                # callers chain it in front of commands whose output they parse.
+                print(f"{cid} {'passed' if r['ok'] else 'timed out' if r['timed_out'] else 'failed'}"
+                      + ("" if r["ok"] else f", exit {r['exit_code']}"
+                         + (f": {tail}" if tail else "")), file=sys.stderr)
             except Exception as exc:
                 # A single bad criterion (typo'd --expect key, missing
                 # evidence_cmd, ...) must not abort the whole run: every
@@ -1022,7 +1076,12 @@ def main(argv: list[str] | None = None) -> int:
             # contribute to a success verdict, so this outranks the
             # terminal_state check below.
             return 2
-        return 0 if terminal_state(conn, cfg) == "success" else 1
+        if not targets:
+            print("run: no criteria are owned by this session", file=sys.stderr)
+        # One criterion by name answers for that criterion. The bare form
+        # answers for this session's specification, as `check` does.
+        only = {args.id} if args.id else mine
+        return 0 if terminal_state(conn, cfg, only=only) == "success" else 1
 
     if args.cmd == "claim":
         r = coord.agent_start(conn, args.agent, args.scope, base_ref=args.base_ref,
@@ -1271,12 +1330,25 @@ def main(argv: list[str] | None = None) -> int:
         print(add_spend(conn, args.tokens))
         return 0
 
-    report = _report(conn, cfg)
+    # `check` answers for this session, in its exit code and in everything it
+    # shows: statuses, rules, the terminal state and the audit lines. A
+    # stranger's criterion appears once, in the line that says nothing here
+    # enforces it. `status` shows the board.
+    own = None if args.cmd == "status" else {
+        c["id"] for c in all_criteria(conn) if coord.owned_here(conn, c["id"])}
+    report = _report(conn, cfg, only=own)
     report["_db"] = args.db
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
-        _print_human(conn, report)
+        _print_human(conn, report, only=own)
+        # Two live agents finished the work, read "not met yet" here, and went
+        # looking for what was wrong with a check that had simply not run
+        # since before the work.
+        if args.cmd in ("check", "status") and any(
+                v in ("open", "unproven") for v in report["statuses"].values()):
+            print("These are the last recorded results; nothing was run just "
+                  "now. `loopgraph run` runs the checks again.")
     # `status` is a report and always succeeds. Only `check` (and `run`)
     # carry the contract that exit 0 means the SPECIFICATION is met -- a
     # reporting command that exits 1 on a healthy empty project breaks

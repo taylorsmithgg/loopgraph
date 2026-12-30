@@ -28,6 +28,16 @@ def derive_status(
         return "unproven"
     if not run["ok"]:
         return "open"
+    # A pass is only as good as the last attempt to reproduce it. A newer run
+    # that timed out or errored means the evidence can no longer be produced,
+    # and the gate must not report success on it. An in-flight run has no
+    # `ended_at` yet and decides nothing.
+    if conn.execute(
+        "SELECT 1 FROM runs WHERE criterion_id = ? AND id > ? "
+        "AND ended_at IS NOT NULL AND ok IS NULL LIMIT 1",
+        (criterion_id, run["id"]),
+    ).fetchone():
+        return "unproven"
     window = node["staleness_window_s"]
     if window is None:
         return "closed"

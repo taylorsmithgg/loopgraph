@@ -40,6 +40,9 @@ install -m 755 dist/loopgraph-shim.sh ~/.local/bin/loopgraph
 
 # optional: /loopgraph slash command in Claude Code
 cp dist/slash-command.md ~/.claude/commands/loopgraph.md
+
+# optional: the loop gate inside OMP (see hooks-omp/README.md)
+ln -s "$LOOPGRAPH_HOME/hooks-omp/loopgraph.ts" ~/.omp/agent/extensions/loopgraph.ts
 ```
 
 State lives in `~/.loopgraph/<sha of repo root>.db`. Nothing is written into

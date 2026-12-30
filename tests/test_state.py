@@ -299,3 +299,26 @@ def test_unproven_treated_like_open_for_blocking(conn):
     assert is_blocked(conn, "C2") is True
     assert blocked(conn) == {"C2": ["C1"]}
     assert workable(conn) == ["C1"]
+
+
+def test_a_pass_does_not_outlive_a_later_run_that_could_not_finish(conn):
+    """Follow-up 1. A criterion closed, its next run timed out, and it still
+    read `closed` with `check` exit 0. The Stop hook reads this module, so a
+    check that can no longer run was reported as a met specification."""
+    add_criterion(conn, "C1", "s", "true", {}, timeout_s=1)
+    run_evidence(conn, "C1")
+    assert derive_status(conn, "C1") == "closed"
+    conn.execute("UPDATE nodes SET evidence_cmd='sleep 5' WHERE id='C1'")
+    run_evidence(conn, "C1")
+    assert derive_status(conn, "C1") == "unproven"
+    conn.execute("UPDATE nodes SET evidence_cmd='true' WHERE id='C1'")
+    run_evidence(conn, "C1")
+    assert derive_status(conn, "C1") == "closed"
+
+
+def test_a_failure_is_not_forgiven_by_a_later_run_that_could_not_finish(conn):
+    add_criterion(conn, "C1", "s", "false", {}, timeout_s=1)
+    run_evidence(conn, "C1")
+    conn.execute("UPDATE nodes SET evidence_cmd='sleep 5' WHERE id='C1'")
+    run_evidence(conn, "C1")
+    assert derive_status(conn, "C1") == "open"

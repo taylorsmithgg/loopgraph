@@ -296,3 +296,73 @@ def test_an_unrefused_criterion_still_blocks(gate):
     _, out = gate(stop_hook_active=False)
     assert out.get("decision") == "block"
     assert "REAL" in out["reason"]
+
+
+# --- a stop hook with a deadline -------------------------------------------
+#
+# OMP discards the answer of a stop handler after 30 s. A sweep that runs past
+# that loses its verdict, the turn ends unjudged, and the check keeps running.
+
+def _marker_alive(marker):
+    import subprocess
+    return subprocess.run(["pgrep", "-f", marker], capture_output=True).returncode == 0
+
+
+def test_a_check_that_does_not_fit_the_budget_holds_the_turn(gate, monkeypatch):
+    import time
+    monkeypatch.setenv("LOOPGRAPH_GATE_BUDGET_S", "2")
+    _criterion(gate.db, cmd="sleep 61.0173")
+    began = time.monotonic()
+    _, out = gate(stop_hook_active=False)
+    assert time.monotonic() - began < 6
+    assert out["decision"] == "block"                  # cut short is not a pass
+    assert "loopgraph run C1" in out["reason"]
+    assert not _marker_alive("sleep 61.0173")          # and nothing is left running
+
+
+def test_a_budget_cut_leaves_no_verdict_behind(gate, monkeypatch):
+    """Recorded as a timeout, the cut would turn a passing criterion unproven
+    on every stop, and a failing one would look like a broken check."""
+    monkeypatch.setenv("LOOPGRAPH_GATE_BUDGET_S", "2")
+    conn = _criterion(gate.db, cmd="sleep 61.0174")
+    gate(stop_hook_active=False)
+    assert conn.execute("SELECT count(*) FROM runs").fetchone()[0] == 0
+
+
+def test_a_pass_from_before_the_last_change_is_not_success(gate, monkeypatch):
+    """Pass, edit, stop. The check no longer fits the budget, so the stop
+    cannot re-run it, and the pass is from before the edit. Age does not
+    matter: one second between pass and edit is enough to make it worthless."""
+    from datetime import datetime, timezone
+    monkeypatch.setenv("LOOPGRAPH_GATE_BUDGET_S", "2")
+    conn = _criterion(gate.db, cmd="true")
+    assert "decision" not in gate(stop_hook_active=False)[1]
+    conn.execute("UPDATE nodes SET evidence_cmd='sleep 61.0175; false' WHERE id='C1'")
+    edited = datetime.now(timezone.utc).isoformat()
+    _, out = gate(stop_hook_active=False, last_mutation_at=edited)
+    assert out["decision"] == "block"
+    assert "C1 closed, but not re-verified" in out["reason"]
+    assert "loopgraph run C1" in out["reason"]
+
+
+def test_a_pass_from_after_the_last_change_still_counts(gate, monkeypatch):
+    """The agent ran the long check itself after its last edit. Asking again
+    would hold every turn whose check is slower than the host lets a hook be."""
+    monkeypatch.setenv("LOOPGRAPH_GATE_BUDGET_S", "2")
+    conn = _criterion(gate.db, cmd="true")
+    edited = "2026-01-01T00:00:00.000Z"                # the form OMP sends
+    gate(stop_hook_active=False, last_mutation_at=edited)
+    conn.execute("UPDATE nodes SET evidence_cmd='sleep 61.0176' WHERE id='C1'")
+    assert "decision" not in gate(stop_hook_active=False, last_mutation_at=edited)[1]
+
+
+def test_a_check_that_was_slow_last_time_is_not_started(gate, monkeypatch):
+    import time
+    monkeypatch.setenv("LOOPGRAPH_GATE_BUDGET_S", "5")
+    conn = _criterion(gate.db, cmd="sleep 61.0177")
+    conn.execute("INSERT INTO runs (criterion_id, started_at, ended_at, exit_code, ok) "
+                 "VALUES ('C1', '2026-01-01T00:00:00+00:00', '2026-01-01T00:01:01+00:00', 1, 0)")
+    began = time.monotonic()
+    _, out = gate(stop_hook_active=False)
+    assert time.monotonic() - began < 2                # skipped, not cut after 5 s
+    assert "not run at this stop" in out["reason"]

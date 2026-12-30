@@ -604,7 +604,128 @@ def session_key() -> str:
     """
     import os
     return (os.environ.get("LOOPGRAPH_SESSION")
-            or os.environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID") or "")
+            or os.environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID")
+            or _omp_session() or "")
+
+
+def in_omp() -> bool:
+    """True inside an OMP tool subprocess. OMP exports OMPCODE to each one."""
+    import os
+    return bool(os.environ.get("OMPCODE"))
+
+
+def _omp_session() -> str:
+    """The OMP session a tool subprocess belongs to.
+
+    Without an identity the CLI an OMP agent runs stamps no owner, and the
+    gate in that same session enforces none of its criteria.
+
+    The session file comes first. OMP sets PI_SESSION_ID for a `bash` call,
+    but its Python kernel keeps whatever the OMP process inherited: measured
+    2026-11-12, a kernel reported the id of a session that had started OMP,
+    not its own, while PI_SESSION_FILE named the right transcript. A live
+    agent declared its criterion from that kernel, the gate took it for a
+    stranger's, asked twice more and ended the turn unverified. A subagent's
+    file carries no id in its name, so that case falls through to the
+    variable.
+    """
+    import os
+    import re
+    m = re.search(r"_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+                  r"\.jsonl$", os.environ.get("PI_SESSION_FILE", ""))
+    return m.group(1) if m else os.environ.get("PI_SESSION_ID", "")
+
+
+def current_turn(conn) -> str:
+    """The user turn this session is in, when the harness reports turns.
+
+    One Claude Code session was close to one task. One OMP session is not:
+    a main session carries dozens of user messages,
+    and the criteria of message one are not the definition of done for
+    message twenty. Empty means the harness reports no turns, and everything
+    below falls back to session scope.
+    """
+    sk = session_key()
+    return (meta_get(conn, "turn:" + sk, "") or "") if sk else ""
+
+
+def turn_ordinal(conn) -> int:
+    sk = session_key()
+    return int(meta_get(conn, "turn_n:" + sk, "0") or 0) if sk else 0
+
+
+def begin_turn(conn, turn_id: str) -> int:
+    """A user message that states a goal opens a turn. Returns its ordinal.
+
+    Idempotent for one id, because a harness may announce the same prompt
+    twice. A goal that the previous turn left unanswered ends with that
+    turn: holding the new request to it is how an old question blocks an
+    unrelated answer.
+    """
+    sk = session_key()
+    if not sk or not turn_id:
+        return 0
+    n = turn_ordinal(conn)
+    if meta_get(conn, "turn:" + sk, "") == turn_id:
+        return n
+    meta_set(conn, "turn:" + sk, turn_id)
+    meta_set(conn, "turn_n:" + sk, str(n + 1))
+    # The prompt hands this prefix to the agent. Whoever declares an id under
+    # it is this session in this turn, whatever its environment claims.
+    meta_set(conn, "prefix:" + id_prefix(conn), json.dumps([sk, turn_id]))
+    meta_set(conn, _slot(conn, "goal_pending"), "")
+    meta_set(conn, _slot(conn, "spec_blocks"), "0")
+    meta_set(conn, _slot(conn, "consecutive_blocks"), "0")
+    return n + 1
+
+
+PREFIX_HEX = 12
+
+
+def id_prefix(conn) -> str:
+    """A prefix that makes `C1` this turn's own, or empty with no turn.
+
+    Criterion ids are unique per graph, a graph is one repository, and every
+    prompt suggests `C1`. A counter per session (`T2-`) still collided: two
+    sessions in one repository both start at turn one, and a `C1` left by an
+    earlier session made the first declaration of a new one fail. So the
+    prefix is twelve hex digits of the session and turn. Six were not enough:
+    at the 846 turns a month measured here, the chance that two turns in one
+    graph share a 24-bit prefix is about 2% a month. It is a function of
+    those two alone, which is what lets the prompt hook, the Stop hook and the
+    CLI name the same id without talking to each other.
+    """
+    sk, turn = session_key(), current_turn(conn)
+    if not sk or not turn:
+        return ""
+    import hashlib
+    return hashlib.sha256(f"{sk}:{turn}".encode()).hexdigest()[:PREFIX_HEX] + "-"
+
+
+def prefix_owner(conn, node_id: str) -> tuple[str, str] | None:
+    """(session, turn) that was handed the prefix of `node_id`, if any."""
+    head, sep, _ = node_id.partition("-")
+    if not sep or len(head) != PREFIX_HEX:
+        return None
+    raw = meta_get(conn, "prefix:" + head + "-", "")
+    try:
+        sk, turn = json.loads(raw) if raw else (None, None)
+    except (ValueError, TypeError):
+        return None
+    return (sk, turn) if sk and turn else None
+
+
+def _slot(conn, name: str) -> str:
+    """Meta key for per-turn state: per session once the harness reports turns.
+
+    The goal slot and both block counters were one key per graph. Sessions
+    that share a graph (every session outside a git repository does) then
+    answered for each other's goal and counted each other's blocks.
+    """
+    sk = session_key()
+    if sk and meta_get(conn, "turn:" + sk, ""):
+        return f"{name}:{sk}"
+    return name
 
 
 def owned_here(conn, node_id: str) -> bool:
@@ -633,7 +754,11 @@ def owned_here(conn, node_id: str) -> bool:
         return True
     if not session_key():
         return True
-    return flags.get("session", "") == session_key()
+    if flags.get("session", "") != session_key():
+        return False
+    # Same session, earlier turn: on record, named while open, not enforced.
+    turn, now = flags.get("turn", ""), current_turn(conn)
+    return not (turn and now and turn != now)
 
 
 def _age_days(created_at: str) -> int | None:
@@ -667,8 +792,12 @@ def unenforced_criteria(conn) -> list[dict]:
     for c in all_criteria(conn):
         if owned_here(conn, c["id"]) or derive_status(conn, c["id"]) == "closed":
             continue
-        owner = node_flags(conn, c["id"]).get("session", "")
-        why = f"owned by {owner}" if owner else "no owner recorded"
+        flags = node_flags(conn, c["id"])
+        owner = flags.get("session", "")
+        if owner and owner == session_key():
+            why = "from an earlier turn of this session"
+        else:
+            why = f"owned by {owner}" if owner else "no owner recorded"
         try:
             created = c["created_at"]          # sqlite3.Row, not a dict
         except (IndexError, KeyError):
@@ -706,53 +835,53 @@ def adopt(conn, node_id: str) -> bool:
     from .graph import get_node
     if get_node(conn, node_id) is None:
         return False
-    set_node_flags(conn, node_id, session=session_key())
+    set_node_flags(conn, node_id, session=session_key(), turn=current_turn(conn))
     return True
 
 
 def note_goal(conn, text: str) -> None:
-    if meta_get(conn, "goal_pending", ""):
+    if meta_get(conn, _slot(conn, "goal_pending"), ""):
         return                                   # first statement of it wins
-    meta_set(conn, "goal_pending", (text or "").strip()[:200])
-    meta_set(conn, "spec_blocks", "0")
+    meta_set(conn, _slot(conn, "goal_pending"), (text or "").strip()[:200])
+    meta_set(conn, _slot(conn, "spec_blocks"), "0")
     # Stamped so the janitor can age it. An unresolved goal with no date is
     # indistinguishable from one stated a minute ago, which is how twelve of
     # them sat unanswered across this machine without anyone being able to
     # say which were dead.
     import datetime as _dt
-    meta_set(conn, "goal_pending_at",
+    meta_set(conn, _slot(conn, "goal_pending_at"),
              _dt.datetime.now(_dt.timezone.utc).isoformat())
 
 
 def goal_pending(conn) -> str:
-    return meta_get(conn, "goal_pending", "") or ""
+    return meta_get(conn, _slot(conn, "goal_pending"), "") or ""
 
 
 def clear_goal(conn, reason: str = "") -> None:
-    meta_set(conn, "goal_pending", "")
-    meta_set(conn, "spec_blocks", "0")
+    meta_set(conn, _slot(conn, "goal_pending"), "")
+    meta_set(conn, _slot(conn, "spec_blocks"), "0")
     if reason:
-        meta_set(conn, "goal_waived_reason", reason[:200])
+        meta_set(conn, _slot(conn, "goal_waived_reason"), reason[:200])
 
 
 def note_spec_block(conn) -> int:
-    n = int(meta_get(conn, "spec_blocks", "0")) + 1
-    meta_set(conn, "spec_blocks", str(n))
+    n = int(meta_get(conn, _slot(conn, "spec_blocks"), "0")) + 1
+    meta_set(conn, _slot(conn, "spec_blocks"), str(n))
     return n
 
 
 def blocks_so_far(conn) -> int:
-    return int(meta_get(conn, "consecutive_blocks", "0"))
+    return int(meta_get(conn, _slot(conn, "consecutive_blocks"), "0"))
 
 
 def note_block(conn) -> int:
     n = blocks_so_far(conn) + 1
-    meta_set(conn, "consecutive_blocks", str(n))
+    meta_set(conn, _slot(conn, "consecutive_blocks"), str(n))
     return n
 
 
 def clear_blocks(conn) -> None:
-    meta_set(conn, "consecutive_blocks", "0")
+    meta_set(conn, _slot(conn, "consecutive_blocks"), "0")
 
 
 def record_audit(conn, criterion_id: str, result: dict) -> None:

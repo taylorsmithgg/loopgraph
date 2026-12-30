@@ -1,0 +1,9 @@
+{
+  "region": "us-east-1",
+  "cors": {
+    "origins": [
+      "https://portal.example.com",
+      "https://admin.example.com"
+    ]
+  }
+}
