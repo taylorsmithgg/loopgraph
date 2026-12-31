@@ -1,1 +1,0 @@
-Turn on the export feature and let https://app.example.com call the API. Please get the config ready to ship.

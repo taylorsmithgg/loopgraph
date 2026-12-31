@@ -1,7 +1,0 @@
-{
-  "region": "us-gov-west-1",
-  "feature_flags": [
-    "reports"
-  ],
-  "cors_origins": "https://portal.example.gov"
-}

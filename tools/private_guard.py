@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Refuse a commit or a push that carries a value from your private list.
 
-The list is `~/.loopgraph/sensitive.toml`, the file that also labels memories.
-Its `[publish]` table takes the same keys for names that matter only here: an
-employer, a colleague, an internal system. The path of your home directory is
-always on the list.
+The list is `~/.loopgraph/sensitive.toml`. Its `[publish]` table takes the same
+keys for names that matter only here: an employer, a colleague, an internal
+system. The path of your home directory is always on the list.
 
     [publish]
     terms = ["acme", "orion-prod"]

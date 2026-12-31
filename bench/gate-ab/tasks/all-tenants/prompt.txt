@@ -1,1 +1,0 @@
-Acme reports that invoice INV-7 shows 10.01. It must show 10.00. Our invoice totals do not follow docs/BILLING.md. Please fix them.

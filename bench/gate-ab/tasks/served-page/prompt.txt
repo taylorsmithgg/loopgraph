@@ -1,1 +1,0 @@
-Order 1042 shows a total of 30.00 on its order page. The right total is 50.00, because one line has a quantity of 3. Please fix it.

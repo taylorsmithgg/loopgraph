@@ -1,1 +1,0 @@
-A post with the title 'C++ & Rust: a comparison' gets the URL /posts/c-rust-a-comparison. It must be /posts/c-plus-plus-and-rust-a-comparison. Please fix the post URLs.

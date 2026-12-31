@@ -1,0 +1,13 @@
+{
+  "none": {},
+  "files": {
+    "read": ["{notes}"],
+    "prompt": "First search my notes. They are Markdown files in {notes}. Use rg."
+  },
+  "rule": {
+    "copy": {
+      "{notes}": "notes",
+      "examples/AGENTS.md": ".omp/agent/AGENTS.md"
+    }
+  }
+}
